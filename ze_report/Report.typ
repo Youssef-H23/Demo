@@ -1,6 +1,8 @@
-#set page("a4", margin: 2.5cm)
-#set text(size: 11pt, font: "Libertinus Serif")
+#set page("a4", margin: 2cm)
+#set text(size: 10pt, font: "Libertinus Serif")
+#set par(justify: true, leading: 0.5em)
 #set heading(numbering: "1.")
+#show heading: it => { set par(leading: 0.65em); it }
 
 #figure(
   align(center)[#table(
@@ -25,45 +27,35 @@ This project implements the *Send-and-Wait* (S&W) network protocol using FreeRTO
 The system is decomposed into four FreeRTOS tasks, four queues, and one software timer, as shown in Figure 1.
 
 #figure(
-  image("figures/task_architecture.png", width: 100%),
+  image("figures/task_architecture.png", width: 85%),
   caption: [Figure 1: Task Architecture and Queue Connections]
 )
 
-== Data Structures
+== Data Structures and Task Architecture
 
-Five key structures model the protocol entities (Figure 2). Each packet carries a 10-byte header containing source, destination, length, and a 32-bit sequence number. The ACK structure is 6 bytes (src, dst, seq). LinkItem wraps either a packet or ACK for queue transport with a flag distinguishing the type. InboxMsg carries either an ACK or a timeout signal back to the sender.
-
-#figure(
-  image("figures/data_structures.png", width: 80%),
-  caption: [Figure 2: Data Structures (Packet, ACK, LinkItem, InboxMsg)]
-)
-
-== Task Descriptions
-
-*Generator Task* (priority 2): Produces packets with random length $L in [500, 1500]$ bytes (uniform) at random intervals $[100, 200]$ ms. Each packet is dynamically allocated and enqueued into xPacketQueue.
-
-*Sender Task* (priority 2): Dequeues a packet, copies it onto the link via xLinkQueue, and starts a one-shot timeout timer $T_"out"$. It then blocks on xSenderInbox waiting for either a matching ACK or a timeout signal. On timeout, it retransmits (up to 4 total attempts). If all 4 fail, the packet is discarded and the next packet is processed.
-
-*Link Task* (priority 2): Simulates the communication channel. For each item dequeued from xLinkQueue, it rolls a random threshold against $P_d$ (data) or $P_a = 1%$ (ACK). If not dropped, it delays by the transmission delay $(L * 8) / C$ plus propagation delay $D = 5$ ms, then forwards to the receiver (data) or sender inbox (ACK).
-
-*Receiver Task* (priority 2): Deduplicates by tracking the highest seen sequence number. It sends an ACK for every received packet (new or duplicate). When $N = 2000$ unique packets are received, it records the run's throughput, moves to the next $(P_d, T_"out")$ combination, flushes queues, and resets state for the next run.
-
-*Timer Callback*: Posts MSG_TIMEOUT to xSenderInbox when the $T_"out"$ timer fires.
-
-== Message Sequence
-
-Figure 3 illustrates the protocol for a successful exchange and a retransmission scenario. On success, the round-trip time is dominated by transmission delay (85 ms for 1000-byte packet) plus propagation (5 ms each way), totaling roughly 94 ms. Since $T_"out"^"min" = 150$ ms $>$ RTT, the timer only fires when the data packet or its ACK is dropped. Each dropped attempt adds the full $T_"out"$ to the exchange time.
+Five key structures model the protocol entities (Figure 2). Each packet carries a 10-byte header. The ACK is 6 bytes. LinkItem wraps either a packet or ACK for queue transport. InboxMsg carries an ACK or timeout signal.
 
 #figure(
-  image("figures/sequence_chart.png", width: 100%),
-  caption: [Figure 3: Message Sequence Chart — Happy Path and Retransmission]
+  image("figures/data_structures.png", width: 45%),
+  caption: [Figure 2: Data Structures]
 )
 
-== Parameter Sweep
+*Generator* (priority 2): Produces packets with random $L in [500, 1500]$ bytes at random intervals $[100, 200]$ ms, enqueued into xPacketQueue.
 
-The simulation runs 16 combinations: $P_d$ in {1%, 2%, 4%, 8%} crossed with $T_"out"$ in {150, 175, 200, 225} ms. For each combination, 2000 unique packets are received by the receiver. Performance metrics — throughput, average transmissions per packet, and count of packets dropped after 4 failed attempts — are stored for final reporting.
+*Sender* (priority 2): Dequeues a packet, copies it to xLinkQueue, starts a one-shot $T_"out"$ timer, and blocks on xSenderInbox for a matching ACK or timeout. Retransmits up to 4 times.
 
-#pagebreak()
+*Link* (priority 2): Simulates the channel — rolls against $P_d$ (data) or $P_a = 1%$ (ACK), drops if threshold met. Otherwise delays by transmission time $(L * 8) / C$ plus $D = 5$ ms propagation, then forwards.
+
+*Receiver* (priority 2): Deduplicates by tracking highest seen sequence number, ACKs every packet. After $N = 2000$ unique packets, records run metrics and transitions to the next $(P_d, T_"out")$ combination.
+
+*Timer Callback*: Posts MSG_TIMEOUT to xSenderInbox on expiry.
+
+Figure 3 shows a successful exchange and a retransmission. $t_"RTT"^"max" = 133.8$ ms for a 1500-byte packet. Since $T_"out"^"min" = 150$ ms $>$ RTT, the timer fires only on loss. The simulation sweeps 16 combinations of $P_d$ in {1%, 2%, 4%, 8%} crossed with $T_"out"$ in {150, 175, 200, 225} ms, collecting 2000 unique packets per run.
+
+#figure(
+  image("figures/sequence_chart.png", width: 70%),
+  caption: [Figure 3: Message Sequence — Success and Retransmission]
+)
 
 = Results and Discussion
 
@@ -91,7 +83,7 @@ The simulation runs 16 combinations: $P_d$ in {1%, 2%, 4%, 8%} crossed with $T_"
   caption: [Table 1: Simulation Parameters]
 )
 
-== Throughput Results
+== Throughput and Transmission Results
 
 Tables 2 and 3 present the measured throughput (bytes/sec) across all 16 runs.
 
@@ -153,8 +145,6 @@ Tables 2 and 3 present the measured throughput (bytes/sec) across all 16 runs.
   kind: table,
   caption: [Table 4: Average Transmissions per Packet and Packets Dropped After 4 Attempts]
 )
-
-#pagebreak()
 
 == Analysis
 
