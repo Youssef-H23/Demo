@@ -1,29 +1,44 @@
 sequenceDiagram
     participant G as Generator
+    participant Q as Packet Queue
     participant S as Sender
     participant L as Link
     participant R as Receiver
 
-    Note over G,R: Happy Path (RTT = 94 ms)
-    G->>S: packet (L=1000, seq=N)
-    S->>L: data [P_drop roll: pass]
-    L->>L: delay 85 ms
-    L->>R: data (seq=N)
-    R->>L: ACK (seq=N) [P_ack roll: pass]
-    L->>L: delay 8 ms
-    L->>S: ACK (seq=N)
-    S->>G: next packet
-
-    Note over G,R: Retransmission (packet dropped)
-    G->>S: packet (L=1000, seq=N+1)
+    Note over G,R: Happy Path (one transmission, RTT ≈ 93 ms)
+    G-)Q: enqueue packet (L=1000, seq=N)
+    Q->>S: dequeue packet (seq=N)
+    S->>L: data (seq=N)
     S->>S: start Tout=150 ms timer
-    S->>L: data [P_drop roll: FAIL]
-    L->>L: packet dropped
+    L->>L: P_drop roll: pass, delay 85 ms
+    L->>R: data (seq=N)
+    R->>L: ACK (seq=N)
+    L->>L: P_ack roll: pass, delay 8 ms
+    L->>S: ACK (seq=N)
+    S->>S: ACK matches → stop timer
+
+    Note over G,R: Retransmission (data dropped, retry succeeds)
+    G-)Q: enqueue packet (L=1000, seq=N+1)
+    Q->>S: dequeue packet (seq=N+1)
+    S->>L: data (attempt 1)
+    S->>S: start Tout=150 ms timer
+    L->>L: P_drop roll: FAIL → packet dropped
     S->>S: timer expires (150 ms)
-    S->>L: retry data [P_drop roll: pass]
-    L->>L: delay 85 ms
+    S->>L: data (attempt 2)
+    S->>S: restart Tout timer
+    L->>L: P_drop roll: pass, delay 85 ms
     L->>R: data (seq=N+1)
     R->>L: ACK (seq=N+1)
+    L->>L: P_ack roll: pass, delay 8 ms
     L->>S: ACK (seq=N+1)
-    S->>S: stop timer
-    S->>G: next packet
+    S->>S: ACK matches → stop timer
+
+    Note over G,R: Give-up (4 failed attempts)
+    Q->>S: dequeue packet (seq=N+2)
+    loop attempt = 1 to 4 (MAX_TX)
+        S->>L: data (seq=N+2)
+        S->>S: start Tout timer
+        L->>L: P_drop roll: FAIL → dropped
+        S->>S: timer expires
+    end
+    S->>S: max attempts reached → free packet, count give-up

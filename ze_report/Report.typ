@@ -35,7 +35,6 @@
   kind: table,
 )
 
-#strong[Important Note: Maximum document length is 5 pages.]
 
 = System Design
 
@@ -50,8 +49,8 @@ The system decomposes into four FreeRTOS tasks, four queues, and one software ti
 Key structures and handles (lines 37--87 of main.c):
 
 #figure(
-  image("figures/data_structures.png", width: 45%),
-  caption: [Figure 1: Core Data Structures],
+  image("figures/data_structures.png", width: 45%, height: 30%, fit: "stretch"),
+  caption: [Core Data Structures],
 )
 
 ```c
@@ -205,7 +204,7 @@ The `vFlushQueues()` helper frees all remaining `Packet*` and `LinkItem*` elemen
 Figure 3 illustrates the protocol for a successful exchange and a retransmission. On the first attempt, the data packet is dropped by the link. The sender's timer expires after $T_"out"$ ms, triggering a retry which succeeds.
 
 #figure(
-  image("figures/sequence_chart.png", width: 70%),
+  image("figures/sequence_chart.png", width: 60%, height: 50%, fit: "stretch"),
   caption: [Figure 3: Message Sequence — Failed Attempt Followed by Retransmission],
 )
 
@@ -217,29 +216,6 @@ FreeRTOS enables SysTick itself in `vTaskStartScheduler`, by which time all task
 The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out" in {150, 175, 200, 225}$ ms. For each, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ticks" times 1)$ bytes/sec. Average transmissions per packet are also recorded. The sweep is fully automated; a single-run mode is available via compile-time flags `P_DROP_SINGLE` and `TOUT_SINGLE` for targeted testing of individual configurations.
 
 = Results and Discussion
-
-== Simulation Parameters
-
-#figure(
-  align(center)[#table(
-    columns: (30%, 30%, 40%),
-    align: (center, center, center),
-    [Parameter], [Symbol], [Value],
-    table.hline(),
-    [Packet length], [$L$], [$[500, 1500]$ bytes (uniform)],
-    [ACK / Header length], [$K$ / $H$], [40 / 8 bytes],
-    [Link capacity], [$C$], [100 kbit/s],
-    [Propagation delay], [$D$], [5 ms],
-    [Data drop probability], [$P_d$], [{1, 2, 4, 8}%],
-    [ACK drop probability], [$P_a$], [1%],
-    [Timeout period], [$T_"out"$], [{150, 175, 200, 225} ms],
-    [Generation interval], [$T_"gen"$], [$[100, 200]$ ms (uniform)],
-    [Max transmissions / attempt], [], [4 (1 + 3 retries)],
-    [Packets per run], [$N$], [2000],
-  )],
-  kind: table,
-  caption: [Table 1: Simulation Parameters],
-)
 
 == Throughput Results
 
@@ -255,33 +231,27 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [8%], [6641], [6626], [6600], [6630],
   )],
   kind: table,
-  caption: [Table 2: Throughput (Bytes/sec) vs. $P_d$ for Different $T_"out"$],
+  caption: [Throughput (Bytes/sec) vs. $P_d$ for Different $T_"out"$],
 )
 
-#figure(
-  align(center)[#table(
-    columns: (16%, 14%, 14%, 14%, 14%),
-    align: (center, center, center, center, center),
-    table.header([$T_"out"$ \ $P_d$], [1%], [2%], [4%], [8%]),
-    table.hline(),
-    [150 ms], [6751], [6671], [6646], [6641],
-    [175 ms], [6659], [6689], [6643], [6626],
-    [200 ms], [6679], [6695], [6658], [6600],
-    [225 ms], [6647], [6699], [6644], [6630],
-  )],
-  kind: table,
-  caption: [Table 3: Throughput (Bytes/sec) vs. $T_"out"$ for Different $P_d$],
-)
+
 
 #figure(
-  image("figures/throughput_vs_pdrop.png", width: 85%),
-  caption: [Figure 4: Throughput vs. $P_d$ for Different $T_"out"$],
-)
+  grid(
+    columns: 2,
+    rows: 1,
+    gutter: -0.0em,
+    [
+      #image("figures/throughput_vs_pdrop.png"),
+    ],
+    [
+      #image("figures/throughput_vs_tout.png"),
+    ],
+  ),
+  caption: [Throughput as a function of sweep parameters],
+) <fig-fieldplot-grid>
 
-#figure(
-  image("figures/throughput_vs_tout.png", width: 85%),
-  caption: [Figure 5: Throughput vs. $T_"out"$ for Different $P_d$],
-)
+
 
 == Transmission Statistics
 
@@ -309,7 +279,7 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [16], [8%], [225 ms], [1.096], [0],
   )],
   kind: table,
-  caption: [Table 4: Average Transmissions per Packet and Packets Dropped After 4 Attempts],
+  caption: [Average Transmissions per Packet and Packets Dropped After 4 Attempts],
 )
 
 == Analysis
@@ -322,18 +292,16 @@ $ t_"RTT"^"max" = ((1500 + 8 + 40) dot 8) / (100,000) + 2 dot 0.005 = 0.1238 + 0
 
 Since $t_"RTT"^"max" < T_"out"^"min" = 150$ ms, the timer never fires on a successful transmission --- it only serves loss detection. Each successful exchange is gated by RTT, not by $T_"out"$.
 
-Second, even with retransmissions at $P_d = 8%$, the expected send-and-wait cycle time remains below the generator's average inter-arrival period. The success probability per attempt is:
+Second, even with retransmissions at $P_d = 8%$, the expected send-and-wait cycle time $(T_"cycle")$ remains below the generator's average inter-arrival period. The success probability per attempt is:
 
 $ p_"succ" = (1 - P_d) dot (1 - P_a) $
 
-The number of attempts $X$ for a single packet follows a geometric distribution truncated at $N = 4$ (1 original + 3 retries):
+The number of attempts $X$ (or alternatively the ratio of) for a single packet follows a geometric distribution truncated at $N = 4$ (1 original + 3 retries):
 
 $
-P(X = 1) = p_"succ" \
-P(X = 2) = (1 - p_"succ") dot p_"succ" \
-P(X = 3) = (1 - p_"succ")^2 dot p_"succ" \
-P(X = 4) = (1 - p_"succ")^3 quad "(all remaining probability mass)" \
-E[X] = 1 dot P(X=1) + 2 dot P(X=2) + 3 dot P(X=3) + 4 dot P(X=4)
+                        P(X = 1) = p_"succ", & #h(4em) P(X = 2) = (1 - p_"succ") dot p_"succ" \
+  P(X = 3) = (1 - p_"succ")^2 dot p_"succ" , & #h(4em) P(X = 4) = (1 - p_"succ")^3 \
+                 E[X] = 1 dot P(X=1) + 2 dot & P(X=2) + 3 dot P(X=3) + 4 dot P(X=4)
 $
 
 Since $(1 - p_"succ")^4 approx 0$ for all our $P_d$ values, the untruncated geometric mean $E[X] = 1 / p_"succ"$ is an excellent approximation:
@@ -350,7 +318,7 @@ Since $(1 - p_"succ")^4 approx 0$ for all our $P_d$ values, the untruncated geom
     [8%], [$0.92 dot 0.99 = 0.9108$], [$0.0892$], [1.098],
   )],
   kind: table,
-  caption: [Table 5: Success Probability and Expected Attempts per Unique Packet]
+  caption: [Success Probability and Expected Attempts per Unique Packet],
 )
 
 Each of the $(E[X] - 1)$ failed attempts costs the full $T_"out"$; the final success costs $t_"RTT"^"avg" approx 93.8$ ms. The expected send-and-wait cycle time is:
@@ -369,7 +337,7 @@ $ T_"cycle" = t_"RTT"^"avg" + (E[X] - 1) dot T_"out" $
     [8%], [0.098], [$93.8 + 14.7 = 108.5$ ms], [$93.8 + 22.0 = 115.8$ ms],
   )],
   kind: table,
-  caption: [Table 6: Expected Send-and-Wait Cycle Time]
+  caption: [Expected Send-and-Wait Cycle Time],
 )
 
 The generator produces packets at $T_"gen" tilde.op cal(U)[100, 200]$ ms with $overline(T)_"gen" = 150$ ms. Since $T_"cycle" < overline(T)_"gen"$ in all cases, the sender finishes processing each packet before the next one is generated. The system is *generator-limited*, not link-limited. The expected throughput is therefore:
@@ -378,7 +346,7 @@ $ Gamma approx overline(L) / overline(T)_"gen" = 1000 / 0.150 = 6667 thin "bytes
 
 The measured $plus.minus 1 - 2%$ variation around this value arises from the random packet length distribution ($L tilde.op cal(U)[500, 1500]$, CV $approx 0.3%$) and random generation intervals, each contributing variance over the 2000-packet runs.
 
-*Average Transmissions.* Table 7 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values, averaged across the 4 $T_"out"$ values for each $P_d$:
+*Average Transmissions.* Table 6 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values, averaged across the 4 $T_"out"$ values for each $P_d$:
 
 #figure(
   align(center)[#table(
@@ -386,13 +354,13 @@ The measured $plus.minus 1 - 2%$ variation around this value arises from the ran
     align: (center, center, center, center),
     table.header([$P_d$], [$p_"succ"$], [Predicted $E[X]$], [Measured]),
     table.hline(),
-    [1%], [0.9801], [1.020], [$(1.019+1.022+1.014+1.024)\/4 = 1.020$],
-    [2%], [0.9702], [1.031], [$(1.030+1.030+1.036+1.034)\/4 = 1.033$],
-    [4%], [0.9504], [1.052], [$(1.049+1.045+1.048+1.056)\/4 = 1.050$],
-    [8%], [0.9108], [1.098], [$(1.085+1.095+1.091+1.096)\/4 = 1.092$],
+    [1%], [0.9801], [1.020], [$(1.019+1.022+1.014+1.024)/4 = 1.020$],
+    [2%], [0.9702], [1.031], [$(1.030+1.030+1.036+1.034)/4 = 1.033$],
+    [4%], [0.9504], [1.052], [$(1.049+1.045+1.048+1.056)/4 = 1.050$],
+    [8%], [0.9108], [1.098], [$(1.085+1.095+1.091+1.096)/4 = 1.092$],
   )],
   kind: table,
-  caption: [Table 7: Predicted vs. Measured Average Transmissions per Packet]
+  caption: [Predicted vs. Measured Average Transmissions per Packet],
 )
 
 The measured values closely track the geometric distribution ($plus.minus 0.01$). The slight under-prediction at higher $P_d$ arises from the 4-attempt truncation: packets that would require more than 4 attempts are instead capped at 4, lowering the empirical mean.
@@ -401,11 +369,3 @@ The measured values closely track the geometric distribution ($plus.minus 0.01$)
 
 *Conclusion.* The throughput is independent of both $P_d$ and $T_"out"$ because the generator (150 ms average inter-arrival) is the system bottleneck --- the sender processes packets faster than they are produced under all tested parameters. The Send-and-Wait protocol's error recovery is highly effective at these loss rates: retransmissions absorb loss transparently and the timeout value merely determines the penalty for a dropped packet without affecting steady-state throughput. To make the link the limiting factor, one would need either a faster generator ($overline(T_"gen") < 100$ ms) or significantly higher $P_d$ values.
 
-= References
-
-#block[
-  #set enum(numbering: "1.", start: 1)
-  + FreeRTOS Real-Time Kernel, https://www.freetos.org
-  + ARM Semihosting Documentation, https://developer.arm.com
-  + EECG242 Course Materials, Spring 2026
-]
