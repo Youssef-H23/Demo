@@ -258,8 +258,8 @@ static void vSenderTask(void *pv) {
             }
             if (!run_active) break;
 
-            xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(current_tout), 0);
-            xTimerStart(xToutTimer, 0);
+            xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(current_tout), portMAX_DELAY);
+            xTimerReset(xToutTimer, portMAX_DELAY);
 
             uint8_t waiting = 1;
             while (waiting && run_active) {
