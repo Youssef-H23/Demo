@@ -77,16 +77,16 @@ static QueueHandle_t xPacketQueue, xLinkQueue, xRxQueue, xSenderInbox;
 static TimerHandle_t xToutTimer;
 ```
 
-Four tasks are created at priority 2, plus a timer at priority `configMAX_PRIORITIES - 1`:
+Four tasks are created at priority 2, plus a timer at priority `configMAX_PRIORITIES - 1`. The per-run parameters `P_DROP` and `TOUT_MS` are compile-time constants changed between runs:
 
 ```c
+#define P_DROP   4     /* drop chance in percent                        */
+#define TOUT_MS  200   /* timeout period (ms)                           */
+
 xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
 xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
 xTaskCreate(vLinkTask,      "Link", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
 xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
-
-#define configTIMER_TASK_PRIORITY (configMAX_PRIORITIES - 1)
-#define configTIMER_QUEUE_LENGTH  20
 ```
 
 The timer is armed by the sender on each transmission attempt via `xTimerReset`, and the callback posts `MSG_TIMEOUT` to the sender's inbox:
@@ -109,27 +109,26 @@ static void vToutCallback(TimerHandle_t xTimer) {
 The sender dequeues a packet, copies it to a fresh `LinkItem`, enqueues it onto `xLinkQueue`, and starts the timeout timer. It then blocks on `xSenderInbox` waiting for a matching ACK or a timeout:
 
 ```c
-for (uint8_t attempt = 1; attempt <= MAX_TX && !acked && run_active; attempt++) {
+for (uint8_t attempt = 1; attempt <= MAX_TX && !acked; attempt++) {
     Packet *copy = pvPortMalloc(sizeof(Packet));
     memcpy(copy, p, sizeof(Packet));
     LinkItem *item = pvPortMalloc(sizeof(LinkItem));
     item->isAck = 0;  item->payload = copy;  item->length = p->header.length;
 
-    xQueueSend(xLinkQueue, &item, pdMS_TO_TICKS(50));
+    xQueueSend(xLinkQueue, &item, portMAX_DELAY);
 
-    xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(current_tout), portMAX_DELAY);
+    xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
     xTimerReset(xToutTimer, portMAX_DELAY);
 
     uint8_t waiting = 1;
-    while (waiting && run_active) {
+    while (waiting) {
         InboxMsg m;
-        if (xQueueReceive(xSenderInbox, &m, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (m.kind == MSG_ACK && m.seq == p->header.seq) {
-                xTimerStop(xToutTimer, 0);
-                acked = 1;  waiting = 0;   // success
-            } else if (m.kind == MSG_TIMEOUT) {
-                waiting = 0;                // retry or give up
-            }
+        xQueueReceive(xSenderInbox, &m, portMAX_DELAY);
+        if (m.kind == MSG_ACK && m.seq == p->header.seq) {
+            xTimerStop(xToutTimer, 0);
+            acked = 1;  waiting = 0;
+        } else if (m.kind == MSG_TIMEOUT) {
+            waiting = 0;
         }
     }
 }
@@ -143,25 +142,19 @@ If all $4$ attempts fail, the packet is discarded and the next one is processed.
 The link task simulates the channel by rolling a random threshold against $P_d$ for data or $P_a$ for ACKs, applying the transmission delay, then forwarding:
 
 ```c
-uint16_t threshold = item->isAck ? P_ACK : current_p_drop;
+uint16_t threshold = item->isAck ? P_ACK : P_DROP;
 
 if (ucRolledDrop(threshold)) {
-    vPortFree(item->payload);  vPortFree(item);  continue;   // dropped
+    vPortFree(item->payload);  vPortFree(item);  continue;
 }
 
-// Apply delay in 10 ms chunks (allows run_active polling)
-uint32_t delay_left_ms = ((uint32_t)item->length * 8u * 1000u) / LINK_CAP + PROP_MS;
-while (delay_left_ms > 0 && run_active) {
-    uint32_t chunk = (delay_left_ms > 10) ? 10 : delay_left_ms;
-    vTaskDelay(pdMS_TO_TICKS(chunk));
-    delay_left_ms -= chunk;
-}
+vTaskDelay(pdMS_TO_TICKS(ulLinkDelayMs(item->length)));
 
 if (item->isAck) {
     Ack *a = (Ack *) item->payload;
-    xQueueSend(xSenderInbox, &(InboxMsg){MSG_ACK, a->seq}, pdMS_TO_TICKS(50));
+    xQueueSend(xSenderInbox, &(InboxMsg){MSG_ACK, a->seq}, portMAX_DELAY);
 } else {
-    xQueueSend(xRxQueue, &item->payload, pdMS_TO_TICKS(50));    // forward to receiver
+    xQueueSend(xRxQueue, &item->payload, portMAX_DELAY);
 }
 ```
 
@@ -169,35 +162,29 @@ The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage
 
 == Receiver: Deduplication and Run Orchestration
 
-The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it records metrics and either transitions to the next $(P_d, T_"out")$ (sweep mode) or prints a single result and exits (single-run mode, controlled by `SINGLE_RUN`):
+The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it prints the result and terminates:
 
 ```c
-if (ulPacketsRx == TARGET && run_active) {
-    run_active = 0;
-    TickType_t elapsed = xTaskGetTickCount() - xStartTick;
-    uint32_t ms  = elapsed * portTICK_PERIOD_MS;
-    uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
-    uint32_t avg_tx_x1000 = (ulTotalTx * 1000u) / TARGET;
+if ((int64_t)p->header.seq > highestSeen) {
+    highestSeen = p->header.seq;
 
-#if SINGLE_RUN
-    trace_printf("Throughput (Bytes/sec) : %lu\n", thr);
-    trace_printf("Avg Tx/Pkt : %lu.%03lu\n", avg_tx_x1000/1000, avg_tx_x1000%1000);
-    ucDone = 1;
-#else
-    results[current_run_idx] = (RunResult){ current_p_drop, current_tout,
-                                            thr, avg_tx_x1000, ulDroppedMax };
-    current_run_idx++;
-    if (current_run_idx < 16) {
-        vTaskDelay(pdMS_TO_TICKS(150));  vFlushQueues();
-        current_p_drop = P_DROP_VALS[current_run_idx / 4];
-        current_tout   = TOUT_VALS[current_run_idx % 4];
-        run_active = 1;
-    } else { PrintFinalResults();  ucDone = 1; }
-#endif
+    if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
+    ulPacketsRx++;
+    ulTotalBytes += p->header.length;
+
+    if (ulPacketsRx == TARGET && !ucDone) {
+        TickType_t elapsed = xTaskGetTickCount() - xStartTick;
+        uint32_t ms  = elapsed * portTICK_PERIOD_MS;
+        uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+
+        trace_printf("=== done ===\n");
+        trace_printf("throughput=%lu B/s\n", thr);
+        trace_printf("avgTx(x1000)=%lu\n", (ulTotalTx * 1000u) / TARGET);
+        trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
+        ucDone = 1;
+    }
 }
 ```
-
-The `vFlushQueues()` helper frees all remaining `Packet*` and `LinkItem*` elements in the four queues between runs to prevent heap leaks.
 
 == Message Sequence
 
@@ -213,7 +200,7 @@ FreeRTOS enables SysTick itself in `vTaskStartScheduler`, by which time all task
 
 == Parameter Sweep
 
-The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out" in {150, 175, 200, 225}$ ms. For each, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ticks" times 1)$ bytes/sec. Average transmissions per packet are also recorded. The sweep is fully automated; a single-run mode is available via compile-time flags `P_DROP_SINGLE` and `TOUT_SINGLE` for targeted testing of individual configurations.
+The simulation runs a single $(P_d, T_"out")$ configuration per build, controlled by the compile-time constants `P_DROP` and `TOUT_MS` at the top of the source file. For each configuration, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ms")$ bytes/sec. The full set of 16 combinations across $P_d in {1, 2, 4, 8}%$ and $T_"out" in {150, 175, 200, 225}$ ms is obtained by editing these two defines and rebuilding for each pair.
 
 = Results and Discussion
 
