@@ -1,0 +1,27 @@
+flowchart LR
+    subgraph Tasks
+        Gen["vGeneratorTask\n(priority 2)"]
+        Send["vSenderTask\n(priority 2)"]
+        Link["vLinkTask\n(priority 2)"]
+        Recv["vReceiverTask\n(priority 2)"]
+        Timer["vToutCallback\n(timer)"]
+    end
+
+    subgraph Queues
+        PQ["xPacketQueue\n(64 slots)"]
+        LQ["xLinkQueue\n(64 slots)"]
+        RQ["xRxQueue\n(64 slots)"]
+        SI["xSenderInbox\n(16 slots)"]
+    end
+
+    Gen -->|"packet"| PQ
+    PQ --> Send
+    Send -->|"copy+send"| LQ
+    LQ --> Link
+    Link -->|"drop/forward"| RQ
+    RQ --> Recv
+    Recv -->|"ACK"| LQ
+    Link -->|"ACK/timeout"| SI
+    SI --> Send
+    Timer -.->|"MSG_TIMEOUT"| SI
+    Send -->|"start/stop"| Timer

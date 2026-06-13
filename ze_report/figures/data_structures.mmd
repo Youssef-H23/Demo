@@ -1,0 +1,29 @@
+classDiagram
+    class Packet {
+        +Header header
+        +uint8_t payload[]
+    }
+    class Header {
+        +uint8_t src
+        +uint8_t dst
+        +uint16_t length
+        +uint32_t seq
+    }
+    class Ack {
+        +uint8_t src
+        +uint8_t dst
+        +uint32_t seq
+    }
+    class LinkItem {
+        +uint8_t isAck
+        +void *payload
+        +uint16_t length
+    }
+    class InboxMsg {
+        +uint8_t kind
+        +uint32_t seq
+    }
+
+    Packet *-- Header
+    LinkItem o-- Packet : "isAck=0"
+    LinkItem o-- Ack : "isAck=1"
