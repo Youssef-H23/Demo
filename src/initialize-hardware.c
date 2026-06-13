@@ -79,16 +79,15 @@ SystemClock_Config(void);
 void
 __initialize_hardware(void)
 {
-  // Initialise the HAL Library; it must be the first function
-  // to be executed before the call of any HAL function.
   HAL_Init();
 
-  // Enable HSE Oscillator and activate PLL with HSE as source
+#ifdef QEMU_RUN
+  SysTick->CTRL = 0;
+  SystemCoreClock = 72000000;
+#else
   SystemClock_Config();
-
-  // Call the CSMSIS system clock routine to store the clock frequency
-  // in the SystemCoreClock global RAM location.
   SystemCoreClockUpdate();
+#endif
 }
 
 // Disable when using RTOSes, since they have their own handler.
