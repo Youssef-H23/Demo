@@ -9,7 +9,7 @@ ARCH_FLAGS = -mcpu=cortex-m4 -mthumb -mfloat-abi=softfp -mfpu=fpv4-sp-d16
 
 ifdef P_DROP
   ifdef TOUT
-    DEFS_SINGLE = -DP_DROP_SINGLE=$(P_DROP) -DTOUT_SINGLE=$(TOUT)
+    DEFS_SINGLE = -DP_DROP=$(P_DROP) -DTOUT_MS=$(TOUT)
   endif
 endif
 
@@ -47,7 +47,7 @@ LDFLAGS = $(ARCH_FLAGS) \
 	-Wl,-Map=$(BUILD_DIR)/$(TARGET).map
 
 SRC_C = \
-	src/main.c \
+	one_run.c \
 	src/initialize-hardware.c \
 	src/led.c \
 	src/write.c \

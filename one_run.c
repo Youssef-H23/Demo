@@ -7,7 +7,6 @@
 #include "task.h"
 #include "queue.h"
 #include "timers.h"
-#include "semphr.h"
 
 #define CCM_RAM __attribute__((section(".ccmram")))
 
@@ -68,7 +67,6 @@ static QueueHandle_t      xLinkQueue;     /* both ends -> link,   LinkItem* */
 static QueueHandle_t      xRxQueue;       /* link -> receiver,    Packet*   */
 static QueueHandle_t      xSenderInbox;   /* link/timer -> sender, InboxMsg */
 static TimerHandle_t      xToutTimer;
-static SemaphoreHandle_t  xStatsMutex;
 
 /* ----- stats ----- */
 static uint32_t ulTotalBytes      = 0;    /* unique bytes received         */
@@ -166,14 +164,12 @@ static void vSenderTask(void *pv)
             item->payload = copy;
             item->length  = p->header.length;
 
-            xSemaphoreTake(xStatsMutex, portMAX_DELAY);
-            ulTotalTx++;
-            xSemaphoreGive(xStatsMutex);
+        ulTotalTx++;
 
-            xQueueSend(xLinkQueue, &item, portMAX_DELAY);
+        xQueueSend(xLinkQueue, &item, portMAX_DELAY);
 
-            xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), 0);
-            xTimerStart(xToutTimer, 0);
+        xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
+        xTimerReset(xToutTimer, portMAX_DELAY);
 
             uint8_t waiting = 1;
             while (waiting)
@@ -195,11 +191,9 @@ static void vSenderTask(void *pv)
             }
         }
 
-        if (!acked)
-        {
-            xSemaphoreTake(xStatsMutex, portMAX_DELAY);
-            ulDroppedMax++;
-            xSemaphoreGive(xStatsMutex);
+    if (!acked)
+    {
+        ulDroppedMax++;
             trace_printf("[TX] gave up seq=%lu after %d attempts\n",
                          (unsigned long)p->header.seq, MAX_TX);
         }
@@ -261,7 +255,6 @@ static void vReceiverTask(void *pv)
         {
             highestSeen = p->header.seq;
 
-            xSemaphoreTake(xStatsMutex, portMAX_DELAY);
             if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
             ulPacketsRx++;
             ulTotalBytes += p->header.length;
@@ -284,7 +277,6 @@ static void vReceiverTask(void *pv)
                 trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
                 ucDone = 1;
             }
-            xSemaphoreGive(xStatsMutex);
         }
 
         /* ack every received packet, new or duplicate */
@@ -325,10 +317,9 @@ int main(int argc, char *argv[])
     xRxQueue     = xQueueCreate(64, sizeof(Packet *));
     xSenderInbox = xQueueCreate(16, sizeof(InboxMsg));
 
-    xToutTimer  = xTimerCreate("Tout", pdMS_TO_TICKS(TOUT_MS), pdFALSE, NULL, vToutCallback);
-    xStatsMutex = xSemaphoreCreateMutex();
+  xToutTimer  = xTimerCreate("Tout", pdMS_TO_TICKS(TOUT_MS), pdFALSE, NULL, vToutCallback);
 
-    xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+  xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
     xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
     xTaskCreate(vLinkTask,      "Link", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
     xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);

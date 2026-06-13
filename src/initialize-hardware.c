@@ -124,8 +124,10 @@ SystemClock_Config(void)
   // datasheet.
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
+#ifndef QEMU_RUN
 #warning "Please check if the SystemClock_Config() settings match your board!"
   // Comment out the warning after checking and updating.
+#endif
 
   RCC_OscInitTypeDef RCC_OscInitStruct;
 
