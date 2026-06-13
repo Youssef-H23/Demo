@@ -55,23 +55,35 @@ Key structures and handles (lines 37--87 of main.c):
 
 ```c
 typedef struct {
-    uint8_t  src, dst;
+    uint8_t  src;
+    uint8_t  dst;
     uint16_t length;
     uint32_t seq;
 } Header;
 
-typedef struct { Header header; uint8_t payload[1492]; } Packet;
+typedef struct {
+    Header  header;
+    uint8_t payload[L2 - HDR_BYTES];
+} Packet;
 
-typedef struct { uint8_t src, dst; uint32_t seq; } Ack;
+typedef struct {
+    uint8_t  src;
+    uint8_t  dst;
+    uint32_t seq;
+} Ack;
 
 typedef struct {
     uint8_t  isAck;
-    void    *payload;   // Packet* or Ack*
+    void    *payload;
     uint16_t length;
 } LinkItem;
 
 typedef enum { MSG_ACK, MSG_TIMEOUT } MsgKind;
-typedef struct { MsgKind kind; uint32_t seq; } InboxMsg;
+
+typedef struct {
+    MsgKind  kind;
+    uint32_t seq;
+} InboxMsg;
 
 static QueueHandle_t xPacketQueue, xLinkQueue, xRxQueue, xSenderInbox;
 static TimerHandle_t xToutTimer;
@@ -80,8 +92,8 @@ static TimerHandle_t xToutTimer;
 Four tasks are created at priority 2, plus a timer at priority `configMAX_PRIORITIES - 1`. The per-run parameters `P_DROP` and `TOUT_MS` are compile-time constants changed between runs:
 
 ```c
-#define P_DROP   4     /* drop chance in percent                        */
-#define TOUT_MS  200   /* timeout period (ms)                           */
+#define P_DROP  4
+#define TOUT_MS 200
 
 xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
 xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
@@ -92,7 +104,8 @@ xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL)
 The timer is armed by the sender on each transmission attempt via `xTimerReset`, and the callback posts `MSG_TIMEOUT` to the sender's inbox:
 
 ```c
-static void vToutCallback(TimerHandle_t xTimer) {
+static void vToutCallback(TimerHandle_t xTimer)
+{
     (void) xTimer;
     InboxMsg m = { MSG_TIMEOUT, 0 };
     xQueueSend(xSenderInbox, &m, 0);
@@ -109,30 +122,48 @@ static void vToutCallback(TimerHandle_t xTimer) {
 The sender dequeues a packet, copies it to a fresh `LinkItem`, enqueues it onto `xLinkQueue`, and starts the timeout timer. It then blocks on `xSenderInbox` waiting for a matching ACK or a timeout:
 
 ```c
-for (uint8_t attempt = 1; attempt <= MAX_TX && !acked; attempt++) {
-    Packet *copy = pvPortMalloc(sizeof(Packet));
-    memcpy(copy, p, sizeof(Packet));
-    LinkItem *item = pvPortMalloc(sizeof(LinkItem));
-    item->isAck = 0;  item->payload = copy;  item->length = p->header.length;
+        for (uint8_t attempt = 1; attempt <= MAX_TX && !acked; attempt++)
+        {
+            Packet *copy = pvPortMalloc(sizeof(Packet));
+            if (copy == NULL) break;
+            memcpy(copy, p, sizeof(Packet));
 
-    xQueueSend(xLinkQueue, &item, portMAX_DELAY);
+            LinkItem *item = pvPortMalloc(sizeof(LinkItem));
+            if (item == NULL) { vPortFree(copy); break; }
+            item->isAck   = 0;
+            item->payload = copy;
+            item->length  = p->header.length;
 
-    xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
-    xTimerReset(xToutTimer, portMAX_DELAY);
+            ulTotalTx++;
 
-    uint8_t waiting = 1;
-    while (waiting) {
-        InboxMsg m;
-        xQueueReceive(xSenderInbox, &m, portMAX_DELAY);
-        if (m.kind == MSG_ACK && m.seq == p->header.seq) {
-            xTimerStop(xToutTimer, 0);
-            acked = 1;  waiting = 0;
-        } else if (m.kind == MSG_TIMEOUT) {
-            waiting = 0;
+            xQueueSend(xLinkQueue, &item, portMAX_DELAY);
+
+            xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
+            xTimerReset(xToutTimer, portMAX_DELAY);
+
+            uint8_t waiting = 1;
+            while (waiting)
+            {
+                InboxMsg m;
+                xQueueReceive(xSenderInbox, &m, portMAX_DELAY);
+
+                if (m.kind == MSG_ACK && m.seq == p->header.seq)
+                {
+                    xTimerStop(xToutTimer, 0);
+                    acked   = 1;
+                    waiting = 0;
+                }
+                else if (m.kind == MSG_TIMEOUT)
+                {
+                    waiting = 0;
+                }
+            }
         }
-    }
-}
-if (!acked && run_active) { ulDroppedMax++; }
+
+        if (!acked)
+        {
+            ulDroppedMax++;
+        }
 ```
 
 If all $4$ attempts fail, the packet is discarded and the next one is processed. The sender increments `ulTotalTx` (every attempt) and `ulDroppedMax` (packets abandoned after 4 failures).
@@ -142,20 +173,30 @@ If all $4$ attempts fail, the packet is discarded and the next one is processed.
 The link task simulates the channel by rolling a random threshold against $P_d$ for data or $P_a$ for ACKs, applying the transmission delay, then forwarding:
 
 ```c
-uint16_t threshold = item->isAck ? P_ACK : P_DROP;
+        uint16_t threshold = item->isAck ? P_ACK : P_DROP;
 
-if (ucRolledDrop(threshold)) {
-    vPortFree(item->payload);  vPortFree(item);  continue;
-}
+        if (ucRolledDrop(threshold))
+        {
+            vPortFree(item->payload);
+            vPortFree(item);
+            continue;
+        }
 
-vTaskDelay(pdMS_TO_TICKS(ulLinkDelayMs(item->length)));
+        vTaskDelay(pdMS_TO_TICKS(ulLinkDelayMs(item->length)));
 
-if (item->isAck) {
-    Ack *a = (Ack *) item->payload;
-    xQueueSend(xSenderInbox, &(InboxMsg){MSG_ACK, a->seq}, portMAX_DELAY);
-} else {
-    xQueueSend(xRxQueue, &item->payload, portMAX_DELAY);
-}
+        if (item->isAck)
+        {
+            Ack *a = (Ack *) item->payload;
+            InboxMsg m = { MSG_ACK, a->seq };
+            xQueueSend(xSenderInbox, &m, portMAX_DELAY);
+            vPortFree(a);
+        }
+        else
+        {
+            Packet *p = (Packet *) item->payload;
+            xQueueSend(xRxQueue, &p, portMAX_DELAY);
+        }
+        vPortFree(item);
 ```
 
 The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage, giving uniform random drop decisions.
@@ -165,25 +206,33 @@ The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage
 The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it prints the result and terminates:
 
 ```c
-if ((int64_t)p->header.seq > highestSeen) {
-    highestSeen = p->header.seq;
+        if ((int64_t) p->header.seq > highestSeen)
+        {
+            highestSeen = p->header.seq;
 
-    if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
-    ulPacketsRx++;
-    ulTotalBytes += p->header.length;
+            if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
+            ulPacketsRx++;
+            ulTotalBytes += p->header.length;
 
-    if (ulPacketsRx == TARGET && !ucDone) {
-        TickType_t elapsed = xTaskGetTickCount() - xStartTick;
-        uint32_t ms  = elapsed * portTICK_PERIOD_MS;
-        uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+            trace_printf("[RX] pkt=%lu  seq=%lu  bytes=%lu\n",
+                         ulPacketsRx, (unsigned long)p->header.seq, (unsigned long)p->header.length);
 
-        trace_printf("=== done ===\n");
-        trace_printf("throughput=%lu B/s\n", thr);
-        trace_printf("avgTx(x1000)=%lu\n", (ulTotalTx * 1000u) / TARGET);
-        trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
-        ucDone = 1;
-    }
-}
+            if (ulPacketsRx == TARGET && !ucDone)
+            {
+                TickType_t elapsed = xTaskGetTickCount() - xStartTick;
+                uint32_t ms = elapsed * portTICK_PERIOD_MS;
+                uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+
+                trace_printf("=== done ===\n");
+                trace_printf("P_drop ppm=%u  Tout=%u ms\n", P_DROP, TOUT_MS);
+                trace_printf("bytes=%lu  ms=%lu  throughput=%lu B/s\n",
+                             ulTotalBytes, ms, thr);
+                trace_printf("transmissions=%lu  avgTx(x1000)=%lu\n",
+                             ulTotalTx, (ulTotalTx * 1000u) / TARGET);
+                trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
+                ucDone = 1;
+            }
+        }
 ```
 
 == Message Sequence
