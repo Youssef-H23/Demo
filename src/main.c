@@ -5,7 +5,6 @@
 
 #include "FreeRTOS.h"
 #include "queue.h"
-#include "semphr.h"
 #include "task.h"
 #include "timers.h"
 
@@ -96,7 +95,6 @@ static QueueHandle_t xLinkQueue;   /* both ends -> link,   LinkItem* */
 static QueueHandle_t xRxQueue;     /* link -> receiver,    Packet* */
 static QueueHandle_t xSenderInbox; /* link/timer -> sender, InboxMsg */
 static TimerHandle_t xToutTimer;
-static SemaphoreHandle_t xStatsMutex;
 
 /* ----- stats ----- */
 static uint32_t ulTotalBytes = 0; /* unique bytes received         */
@@ -270,11 +268,9 @@ static void vSenderTask(void *pv) {
       item->payload = copy;
       item->length = p->header.length;
 
-      xSemaphoreTake(xStatsMutex, portMAX_DELAY);
-      ulTotalTx++;
-      xSemaphoreGive(xStatsMutex);
+        ulTotalTx++;
 
-      while (xQueueSend(xLinkQueue, &item, pdMS_TO_TICKS(50)) != pdTRUE) {
+        while (xQueueSend(xLinkQueue, &item, pdMS_TO_TICKS(50)) != pdTRUE) {
         if (!run_active) {
           vPortFree(copy);
           vPortFree(item);
@@ -303,9 +299,7 @@ static void vSenderTask(void *pv) {
     }
 
     if (!acked && run_active) {
-      xSemaphoreTake(xStatsMutex, portMAX_DELAY);
       ulDroppedMax++;
-      xSemaphoreGive(xStatsMutex);
     }
 
     if (p)
@@ -386,14 +380,13 @@ static void vReceiverTask(void *pv) {
     if (xQueueReceive(xRxQueue, &p, pdMS_TO_TICKS(50)) != pdTRUE)
       continue;
 
-    if ((int64_t)p->header.seq > highestSeen) {
-      highestSeen = p->header.seq;
+        if ((int64_t)p->header.seq > highestSeen) {
+          highestSeen = p->header.seq;
 
-      xSemaphoreTake(xStatsMutex, portMAX_DELAY);
-      if (ulPacketsRx == 0)
-        xStartTick = xTaskGetTickCount();
-      ulPacketsRx++;
-      ulTotalBytes += p->header.length;
+          if (ulPacketsRx == 0)
+            xStartTick = xTaskGetTickCount();
+          ulPacketsRx++;
+          ulTotalBytes += p->header.length;
 #if SINGLE_RUN
           trace_printf("[RX] pkt=%lu  seq=%lu  bytes=%lu\n",
                        ulPacketsRx, (unsigned long)p->header.seq, (unsigned long)p->header.length);
@@ -461,7 +454,6 @@ static void vReceiverTask(void *pv) {
         }
 #endif
       }
-      xSemaphoreGive(xStatsMutex);
     }
 
     /* ack every received packet, new or duplicate */
@@ -504,7 +496,6 @@ int main(int argc, char *argv[]) {
   xSenderInbox = xQueueCreate(16, sizeof(InboxMsg));
 
   xToutTimer = xTimerCreate("Tout", pdMS_TO_TICKS(current_tout), pdFALSE, NULL, vToutCallback);
-  xStatsMutex = xSemaphoreCreateMutex();
 
   xTaskCreate(vGeneratorTask, "Gen", configMINIMAL_STACK_SIZE, NULL, 2, NULL);
   xTaskCreate(vSenderTask, "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
