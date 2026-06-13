@@ -170,32 +170,31 @@ The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage
 
 == Receiver: Deduplication and Run Orchestration
 
-The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it suspends the other tasks, records the run's metrics, transitions to the next $(P_d, T_"out")$, flushes queues, and resumes:
+The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it records metrics and either transitions to the next $(P_d, T_"out")$ (sweep mode) or prints a single result and exits (single-run mode, controlled by `SINGLE_RUN`):
 
 ```c
 if (ulPacketsRx == TARGET && run_active) {
     run_active = 0;
-
     TickType_t elapsed = xTaskGetTickCount() - xStartTick;
-    uint32_t ms = elapsed * portTICK_PERIOD_MS;
+    uint32_t ms  = elapsed * portTICK_PERIOD_MS;
     uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+    uint32_t avg_tx_x1000 = (ulTotalTx * 1000u) / TARGET;
 
-    results[current_run_idx].p_drop    = current_p_drop;
-    results[current_run_idx].tout      = current_tout;
-    results[current_run_idx].throughput = thr;
-    results[current_run_idx].avg_tx_x1000 = (ulTotalTx * 1000u) / TARGET;
-    results[current_run_idx].dropped_max  = ulDroppedMax;
-
+#if SINGLE_RUN
+    trace_printf("Throughput (Bytes/sec) : %lu\n", thr);
+    trace_printf("Avg Tx/Pkt : %lu.%03lu\n", avg_tx_x1000/1000, avg_tx_x1000%1000);
+    ucDone = 1;
+#else
+    results[current_run_idx] = (RunResult){ current_p_drop, current_tout,
+                                            thr, avg_tx_x1000, ulDroppedMax };
     current_run_idx++;
     if (current_run_idx < 16) {
-        vTaskDelay(pdMS_TO_TICKS(150));   // let tasks drain and block
-        vFlushQueues();
+        vTaskDelay(pdMS_TO_TICKS(150));  vFlushQueues();
         current_p_drop = P_DROP_VALS[current_run_idx / 4];
         current_tout   = TOUT_VALS[current_run_idx % 4];
         run_active = 1;
-    } else {
-        PrintFinalResults();  ucDone = 1;
-    }
+    } else { PrintFinalResults();  ucDone = 1; }
+#endif
 }
 ```
 
