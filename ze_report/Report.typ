@@ -1,3 +1,32 @@
+
+#let codeblock(body) = {
+  show raw: it => {
+    block(
+      stroke: 1.0pt + rgb("#EEE"),
+      fill: rgb("#f3f5f6"),
+      radius: 3pt,
+      clip: true,
+      width: 100%,
+      {
+        table(
+          columns: (auto, 1fr),
+          stroke: none,
+          column-gutter: 0pt,
+          inset: 0.8em,
+          fill: (col, row) => if col == 0 { rgb("#eef0f2") },
+          align(right, text(fill: navy.lighten(20%), weight: "bold")[
+            #it.lines.enumerate().map(((i, _)) => [#(i + 1)]).join([\ ])
+          ]),
+          align(left)[
+            #it.lines.map(l => l).join([\ ])
+          ],
+        )
+      },
+    )
+  }
+  body
+}
+
 #set page("a4", margin: 2cm)
 #set text(size: 10pt, font: "Libertinus Serif")
 #set par(justify: true, leading: 0.5em)
@@ -23,12 +52,12 @@
       table.cell(align: center)[اسم الطالب],
     ),
     table.hline(),
-    table.cell(align: center)[#strong[600]],
-    table.cell(align: center)[#strong[5]],
+    table.cell(align: center)[#strong[9]],
+    table.cell(align: center)[#strong[4]],
     table.cell(align: center)[#strong[91241076]],
     table.cell(align: center)[#strong[منير محمد علي]],
-    table.cell(align: center)[],
-    table.cell(align: center)[],
+    table.cell(align: center)[#strong[32]],
+    table.cell(align: center)[#strong[4]],
     table.cell(align: center)[#strong[91240871]],
     table.cell(align: center)[#strong[يوسف حجاج فوزي]],
   )],
@@ -46,71 +75,86 @@ The system decomposes into four FreeRTOS tasks, four queues, and one software ti
 
 == Data Structures, Queues, and Tasks
 
-Key structures and handles (lines 37--87 of main.c):
+Key structures and handles:
 
-#figure(
-  image("figures/data_structures.png", width: 45%, height: 30%, fit: "stretch"),
-  caption: [Core Data Structures],
+#grid(
+  columns: (45%, 50%),
+  gutter: 5%,
+
+  // Left Column: Figure
+
+  // Right Column: Code block
+  codeblock(
+    ```c
+    typedef struct {
+        uint8_t  src;
+        uint8_t  dst;
+        uint16_t length;
+        uint32_t seq;
+    } Header;
+
+    typedef struct {
+        Header  header;
+        uint8_t payload[L2 - HDR_BYTES];
+    } Packet;
+
+    typedef struct {
+        uint8_t  src;
+        uint8_t  dst;
+        uint32_t seq;
+    } Ack;
+
+    typedef struct {
+        uint8_t  isAck;
+        void    *payload;
+        uint16_t length;
+    } LinkItem;
+
+    typedef enum { MSG_ACK, MSG_TIMEOUT } MsgKind;
+
+    typedef struct {
+        MsgKind  kind;
+        uint32_t seq;
+    } InboxMsg;
+
+    static QueueHandle_t xPacketQueue, xLinkQueue, xRxQueue, xSenderInbox;
+    static TimerHandle_t xToutTimer;
+    ```,
+  ),
+  figure(
+    image("figures/data_structures.png", width: 100%, height: 40%, fit: "stretch"),
+    caption: [Core Data Structures],
+  ),
 )
-
-```c
-typedef struct {
-    uint8_t  src;
-    uint8_t  dst;
-    uint16_t length;
-    uint32_t seq;
-} Header;
-
-typedef struct {
-    Header  header;
-    uint8_t payload[L2 - HDR_BYTES];
-} Packet;
-
-typedef struct {
-    uint8_t  src;
-    uint8_t  dst;
-    uint32_t seq;
-} Ack;
-
-typedef struct {
-    uint8_t  isAck;
-    void    *payload;
-    uint16_t length;
-} LinkItem;
-
-typedef enum { MSG_ACK, MSG_TIMEOUT } MsgKind;
-
-typedef struct {
-    MsgKind  kind;
-    uint32_t seq;
-} InboxMsg;
-
-static QueueHandle_t xPacketQueue, xLinkQueue, xRxQueue, xSenderInbox;
-static TimerHandle_t xToutTimer;
-```
 
 Four tasks are created at priority 2, plus a timer at priority `configMAX_PRIORITIES - 1`. The per-run parameters `P_DROP` and `TOUT_MS` are compile-time constants changed between runs:
 
-```c
-#define P_DROP  4
-#define TOUT_MS 200
 
-xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
-xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
-xTaskCreate(vLinkTask,      "Link", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
-xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
-```
+#codeblock(
+  ```c
+  #define P_DROP  4
+  #define TOUT_MS 200
+
+  xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+  xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
+  xTaskCreate(vLinkTask,      "Link", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+  xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+  ```,
+)
 
 The timer is armed by the sender on each transmission attempt via `xTimerReset`, and the callback posts `MSG_TIMEOUT` to the sender's inbox:
 
-```c
-static void vToutCallback(TimerHandle_t xTimer)
-{
-    (void) xTimer;
-    InboxMsg m = { MSG_TIMEOUT, 0 };
-    xQueueSend(xSenderInbox, &m, 0);
-}
-```
+
+#codeblock(
+  ```c
+  static void vToutCallback(TimerHandle_t xTimer)
+  {
+      (void) xTimer;
+      InboxMsg m = { MSG_TIMEOUT, 0 };
+      xQueueSend(xSenderInbox, &m, 0);
+  }
+  ```,
+)
 
 #figure(
   image("figures/task_architecture.png", width: 75%),
@@ -121,50 +165,38 @@ static void vToutCallback(TimerHandle_t xTimer)
 
 The sender dequeues a packet, copies it to a fresh `LinkItem`, enqueues it onto `xLinkQueue`, and starts the timeout timer. It then blocks on `xSenderInbox` waiting for a matching ACK or a timeout:
 
-```c
-        for (uint8_t attempt = 1; attempt <= MAX_TX && !acked; attempt++)
-        {
-            Packet *copy = pvPortMalloc(sizeof(Packet));
-            if (copy == NULL) break;
-            memcpy(copy, p, sizeof(Packet));
 
-            LinkItem *item = pvPortMalloc(sizeof(LinkItem));
-            if (item == NULL) { vPortFree(copy); break; }
-            item->isAck   = 0;
-            item->payload = copy;
-            item->length  = p->header.length;
+#codeblock(
+  ```c
+  for (uint8_t attempt = 1; attempt <= MAX_TX && !acked; attempt++) {
+      Packet *copy = pvPortMalloc(sizeof(Packet));
+      if (copy == NULL) break;
+      memcpy(copy, p, sizeof(Packet));
 
-            ulTotalTx++;
-
-            xQueueSend(xLinkQueue, &item, portMAX_DELAY);
-
-            xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
-            xTimerReset(xToutTimer, portMAX_DELAY);
-
-            uint8_t waiting = 1;
-            while (waiting)
-            {
-                InboxMsg m;
-                xQueueReceive(xSenderInbox, &m, portMAX_DELAY);
-
-                if (m.kind == MSG_ACK && m.seq == p->header.seq)
-                {
-                    xTimerStop(xToutTimer, 0);
-                    acked   = 1;
-                    waiting = 0;
-                }
-                else if (m.kind == MSG_TIMEOUT)
-                {
-                    waiting = 0;
-                }
-            }
-        }
-
-        if (!acked)
-        {
-            ulDroppedMax++;
-        }
-```
+      LinkItem *item = pvPortMalloc(sizeof(LinkItem));
+      if (item == NULL) { vPortFree(copy); break; }
+      item->isAck   = 0;
+      item->payload = copy;
+      item->length  = p->header.length;
+      ulTotalTx++;
+      xQueueSend(xLinkQueue, &item, portMAX_DELAY);
+      xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(TOUT_MS), portMAX_DELAY);
+      xTimerReset(xToutTimer, portMAX_DELAY);
+      uint8_t waiting = 1;
+      while (waiting) {
+          InboxMsg m;
+          xQueueReceive(xSenderInbox, &m, portMAX_DELAY);
+          if (m.kind == MSG_ACK && m.seq == p->header.seq) {
+              xTimerStop(xToutTimer, 0);
+              acked   = 1;
+              waiting = 0;
+          }
+          else if (m.kind == MSG_TIMEOUT) { waiting = 0; }
+      }
+  }
+  if (!acked) { ulDroppedMax++; }
+  ```,
+)
 
 If all $4$ attempts fail, the packet is discarded and the next one is processed. The sender increments `ulTotalTx` (every attempt) and `ulDroppedMax` (packets abandoned after 4 failures).
 
@@ -172,88 +204,89 @@ If all $4$ attempts fail, the packet is discarded and the next one is processed.
 
 The link task simulates the channel by rolling a random threshold against $P_d$ for data or $P_a$ for ACKs, applying the transmission delay, then forwarding:
 
-```c
-        uint16_t threshold = item->isAck ? P_ACK : P_DROP;
-
-        if (ucRolledDrop(threshold))
-        {
-            vPortFree(item->payload);
-            vPortFree(item);
-            continue;
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(ulLinkDelayMs(item->length)));
-
-        if (item->isAck)
-        {
-            Ack *a = (Ack *) item->payload;
-            InboxMsg m = { MSG_ACK, a->seq };
-            xQueueSend(xSenderInbox, &m, portMAX_DELAY);
-            vPortFree(a);
-        }
-        else
-        {
-            Packet *p = (Packet *) item->payload;
-            xQueueSend(xRxQueue, &p, portMAX_DELAY);
-        }
-        vPortFree(item);
-```
+#codeblock(
+  ```c
+  uint16_t threshold = item->isAck ? P_ACK : P_DROP;
+  if (ucRolledDrop(threshold)) {
+      vPortFree(item->payload);
+      vPortFree(item);
+      continue;
+  }
+  vTaskDelay(pdMS_TO_TICKS(ulLinkDelayMs(item->length)));
+  if (item->isAck) {
+      Ack *a = (Ack *) item->payload;
+      InboxMsg m = { MSG_ACK, a->seq };
+      xQueueSend(xSenderInbox, &m, portMAX_DELAY);
+      vPortFree(a);
+  }
+  else {
+      Packet *p = (Packet *) item->payload;
+      xQueueSend(xRxQueue, &p, portMAX_DELAY);
+  }
+  vPortFree(item);
+  ```,
+)
 
 The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage, giving uniform random drop decisions.
 
-== Receiver: Deduplication and Run Orchestration
+== Receiver: De-duplication and Run termination
 
 The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it prints the result and terminates:
 
-```c
-        if ((int64_t) p->header.seq > highestSeen)
-        {
-            highestSeen = p->header.seq;
-
-            if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
-            ulPacketsRx++;
-            ulTotalBytes += p->header.length;
-
-            trace_printf("[RX] pkt=%lu  seq=%lu  bytes=%lu\n",
-                         ulPacketsRx, (unsigned long)p->header.seq, (unsigned long)p->header.length);
-
-            if (ulPacketsRx == TARGET && !ucDone)
-            {
-                TickType_t elapsed = xTaskGetTickCount() - xStartTick;
-                uint32_t ms = elapsed * portTICK_PERIOD_MS;
-                uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
-
-                trace_printf("=== done ===\n");
-                trace_printf("P_drop ppm=%u  Tout=%u ms\n", P_DROP, TOUT_MS);
-                trace_printf("bytes=%lu  ms=%lu  throughput=%lu B/s\n",
-                             ulTotalBytes, ms, thr);
-                trace_printf("transmissions=%lu  avgTx(x1000)=%lu\n",
-                             ulTotalTx, (ulTotalTx * 1000u) / TARGET);
-                trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
-                ucDone = 1;
-            }
-        }
-```
-
-== Message Sequence
-
-Figure 3 illustrates the protocol for a successful exchange and a retransmission. On the first attempt, the data packet is dropped by the link. The sender's timer expires after $T_"out"$ ms, triggering a retry which succeeds.
-
-#figure(
-  image("figures/sequence_chart.png", width: 60%, height: 50%, fit: "stretch"),
-  caption: [Figure 3: Message Sequence — Failed Attempt Followed by Retransmission],
+#codeblock(
+  ```c
+  if ((int64_t) p->header.seq > highestSeen) {
+      highestSeen = p->header.seq;
+      if (ulPacketsRx == 0) xStartTick = xTaskGetTickCount();
+      ulPacketsRx++;
+      ulTotalBytes += p->header.length;
+      trace_printf("[RX] pkt=%lu  seq=%lu  bytes=%lu\n",
+                    ulPacketsRx, (unsigned long)p->header.seq, (unsigned long)p->header.length);
+      if (ulPacketsRx == TARGET && !ucDone) {
+          TickType_t elapsed = xTaskGetTickCount() - xStartTick;
+          uint32_t ms = elapsed * portTICK_PERIOD_MS;
+          uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+          trace_printf("=== done ===\n");
+          trace_printf("P_drop ppm=%u  Tout=%u ms\n", P_DROP, TOUT_MS);
+          trace_printf("bytes=%lu  ms=%lu  throughput=%lu B/s\n",
+                        ulTotalBytes, ms, thr);
+          trace_printf("transmissions=%lu  avgTx(x1000)=%lu\n",
+                        ulTotalTx, (ulTotalTx * 1000u) / TARGET);
+          trace_printf("droppedAfter%d=%lu\n", MAX_TX, ulDroppedMax);
+          ucDone = 1;
+      }
+  }
+  ```,
 )
 
 
-FreeRTOS enables SysTick itself in `vTaskStartScheduler`, by which time all task lists are properly initialised.
 
-== Parameter Sweep
 
-The simulation runs a single $(P_d, T_"out")$ configuration per build, controlled by the compile-time constants `P_DROP` and `TOUT_MS` at the top of the source file. For each configuration, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ms")$ bytes/sec. The full set of 16 combinations across $P_d in {1, 2, 4, 8}%$ and $T_"out" in {150, 175, 200, 225}$ ms is obtained by editing these two defines and rebuilding for each pair.
+#grid(
+  columns: (45%, 50%),
+  gutter: 5%,
+
+  [
+
+    == Message Sequence
+
+    Figure 3 illustrates the protocol for a successful exchange and a retransmission. On the first attempt, the data packet is dropped by the link. The sender's timer expires after $T_"out"$ ms, triggering a retry which succeeds.
+
+
+
+    == Parameter Sweep
+
+    The simulation runs a single $(P_d, T_"out")$ configuration per build, controlled by the compile-time constants `P_DROP` and `TOUT_MS` at the top of the source file. For each configuration, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ms")$ bytes/sec. The full set of 16 combinations across $P_d in {1, 2, 4, 8}%$ and $T_"out" in {150, 175, 200, 225}$ ms is obtained by editing these two defines and rebuilding for each pair.
+  ],
+  figure(
+    image("figures/sequence_chart.png", width: 70%, height: 35%, fit: "stretch"),
+    caption: [Message Sequence],
+  ),
+)
 
 = Results and Discussion
 
-== Throughput Results
+== Throughput Results & Statistics
 
 #figure(
   align(center)[#table(
@@ -278,41 +311,32 @@ The simulation runs a single $(P_d, T_"out")$ configuration per build, controlle
     rows: 1,
     gutter: -0.0em,
     [
-      #image("figures/throughput_vs_pdrop.png"),
+      #image("figures/throughput_vs_pdrop.png")
     ],
     [
-      #image("figures/throughput_vs_tout.png"),
+      #image("figures/throughput_vs_tout.png")
     ],
   ),
   caption: [Throughput as a function of sweep parameters],
 ) <fig-fieldplot-grid>
 
 
-
-== Transmission Statistics
-
 #figure(
   align(center)[#table(
-    columns: (6%, 9%, 13%, 16%, 18%),
-    align: (center, center, center, center, center),
-    table.header([Run], [$P_d$], [$T_"out"$], [Avg Tx/Pkt], [Dropped > 4 Tx]),
+    columns: (auto, auto, auto, auto, auto, auto, auto, auto, auto, auto),
+    align: (center + horizon),
+    // Define the header for both columns
+    table.header([Run], [$P_d$], [$T_"out"$], [Avg Tx], [Drop], [Run], [$P_d$], [$T_"out"$], [Avg Tx], [Drop]),
     table.hline(),
-    [1], [1%], [150 ms], [1.019], [0],
-    [2], [1%], [175 ms], [1.022], [0],
-    [3], [1%], [200 ms], [1.014], [0],
-    [4], [1%], [225 ms], [1.024], [0],
-    [5], [2%], [150 ms], [1.030], [0],
-    [6], [2%], [175 ms], [1.030], [0],
-    [7], [2%], [200 ms], [1.036], [0],
-    [8], [2%], [225 ms], [1.034], [0],
-    [9], [4%], [150 ms], [1.049], [0],
-    [10], [4%], [175 ms], [1.045], [0],
-    [11], [4%], [200 ms], [1.048], [0],
-    [12], [4%], [225 ms], [1.056], [0],
-    [13], [8%], [150 ms], [1.085], [0],
-    [14], [8%], [175 ms], [1.095], [0],
-    [15], [8%], [200 ms], [1.091], [0],
-    [16], [8%], [225 ms], [1.096], [0],
+    // Row 1 (1-8 and 9-16)
+    [1], [1%], [150 ms], [1.019], [0], [9], [4%], [150 ms], [1.049], [0],
+    [2], [1%], [175 ms], [1.022], [0], [10], [4%], [175 ms], [1.045], [0],
+    [3], [1%], [200 ms], [1.014], [0], [11], [4%], [200 ms], [1.048], [0],
+    [4], [1%], [225 ms], [1.024], [0], [12], [4%], [225 ms], [1.056], [0],
+    [5], [2%], [150 ms], [1.030], [0], [13], [8%], [150 ms], [1.085], [0],
+    [6], [2%], [175 ms], [1.030], [0], [14], [8%], [175 ms], [1.095], [0],
+    [7], [2%], [200 ms], [1.036], [0], [15], [8%], [200 ms], [1.091], [0],
+    [8], [2%], [225 ms], [1.034], [0], [16], [8%], [225 ms], [1.096], [0],
   )],
   kind: table,
   caption: [Average Transmissions per Packet and Packets Dropped After 4 Attempts],
@@ -344,7 +368,7 @@ Since $(1 - p_"succ")^4 approx 0$ for all our $P_d$ values, the untruncated geom
 
 #figure(
   align(center)[#table(
-    columns: (10%, 18%, 22%, 22%),
+    columns: (auto, auto, auto, auto),
     align: (center, center, center, center),
     table.header([$P_d$], [$p_"succ"$], [$1 - p_"succ"$], [$E[X] approx 1 / p_"succ"$]),
     table.hline(),
@@ -382,7 +406,7 @@ $ Gamma approx overline(L) / overline(T)_"gen" = 1000 / 0.150 = 6667 thin "bytes
 
 The measured $plus.minus 1 - 2%$ variation around this value arises from the random packet length distribution ($L tilde.op cal(U)[500, 1500]$, CV $approx 0.3%$) and random generation intervals, each contributing variance over the 2000-packet runs.
 
-*Average Transmissions.* Table 6 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values, averaged across the 4 $T_"out"$ values for each $P_d$:
+*Average Transmissions.* Table 6 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values, averaged across the 4 $T_"out"$ values for each $P_d$ showing a very strong agreement ($plus.minus 0.01$).
 
 #figure(
   align(center)[#table(
@@ -399,7 +423,6 @@ The measured $plus.minus 1 - 2%$ variation around this value arises from the ran
   caption: [Predicted vs. Measured Average Transmissions per Packet],
 )
 
-The measured values closely track the geometric distribution ($plus.minus 0.01$). The slight under-prediction at higher $P_d$ arises from the 4-attempt truncation: packets that would require more than 4 attempts are instead capped at 4, lowering the empirical mean.
 
 *Permanent Loss.* The probability of all 4 attempts failing is $(1 - p_"succ")^4$. At $P_d = 8%$, this equals $(0.0892)^4 = 6.33 times 10^(-5)$, corresponding to an expected $approx 0.13$ dropped packets over 2000 unique packets. At $P_d = 4%$, the expected count is $approx 0.01$, and at lower $P_d$ the values are vanishingly small. Zero packets permanently lost across all 16 runs is fully consistent with prediction.
 
