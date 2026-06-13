@@ -79,12 +79,12 @@ SystemClock_Config(void);
 void
 __initialize_hardware(void)
 {
-  HAL_Init();
-
 #ifdef QEMU_RUN
+  NVIC_SetPriorityGrouping(4);
   SysTick->CTRL = 0;
   SystemCoreClock = 72000000;
 #else
+  HAL_Init();
   SystemClock_Config();
   SystemCoreClockUpdate();
 #endif
