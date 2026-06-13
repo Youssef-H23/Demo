@@ -4,6 +4,11 @@
 #set heading(numbering: "1.")
 #show heading: it => { set par(leading: 0.65em); it }
 
+#show raw.where(block: true): it => {
+  set text(size: 8pt)
+  block(stroke: 0.5pt + gray, inset: 6pt, it)
+}
+
 #figure(
   align(center)[#table(
     columns: (12%, 13%, 24%, 51%),
@@ -22,40 +27,196 @@
 
 == Overview
 
-This project implements the *Send-and-Wait* (S&W) network protocol using FreeRTOS on an STM32F407 emulated target. Two nodes communicate over a lossy link: Node 1 (transmitter) generates data packets, and Node 2 (receiver) acknowledges them. The link randomly drops packets with probability $P_d$ and acknowledgements with probability $P_a$. Senders detect loss via a timeout timer $T_"out"$ and retransmit dropped packets up to 4 times.
+This project implements the *Send-and-Wait* (S&W) protocol using FreeRTOS on an STM32F407 emulated via QEMU. Node 1 generates data packets with random length $L in [500, 1500]$ bytes at random intervals $[100, 200]$ ms. Packets traverse a link with drop probability $P_d$ (data) and $P_a = 1%$ (ACKs), transmission delay $(L * 8) / C$ ($C = 100$ kbit/s), and propagation $D = 5$ ms. Node 2 acknowledges each received packet. The sender uses a timeout timer $T_"out"$ for loss detection and retransmits up to 4 times.
 
-The system is decomposed into four FreeRTOS tasks, four queues, and one software timer, as shown in Figure 1.
+The system decomposes into four FreeRTOS tasks, four queues, and one software timer (Figure 1).
 
-#figure(
-  image("figures/task_architecture.png", width: 85%),
-  caption: [Figure 1: Task Architecture and Queue Connections]
-)
+== Data Structures, Queues, and Tasks
 
-== Data Structures and Task Architecture
-
-Five key structures model the protocol entities (Figure 2). Each packet carries a 10-byte header. The ACK is 6 bytes. LinkItem wraps either a packet or ACK for queue transport. InboxMsg carries an ACK or timeout signal.
+Key structures and handles (lines 37--87 of main.c):
 
 #figure(
   image("figures/data_structures.png", width: 45%),
-  caption: [Figure 2: Data Structures]
+  caption: [Figure 1: Core Data Structures]
 )
 
-*Generator* (priority 2): Produces packets with random $L in [500, 1500]$ bytes at random intervals $[100, 200]$ ms, enqueued into xPacketQueue.
+```c
+typedef struct {
+    uint8_t  src, dst;
+    uint16_t length;
+    uint32_t seq;
+} Header;
 
-*Sender* (priority 2): Dequeues a packet, copies it to xLinkQueue, starts a one-shot $T_"out"$ timer, and blocks on xSenderInbox for a matching ACK or timeout. Retransmits up to 4 times.
+typedef struct { Header header; uint8_t payload[1492]; } Packet;
 
-*Link* (priority 2): Simulates the channel — rolls against $P_d$ (data) or $P_a = 1%$ (ACK), drops if threshold met. Otherwise delays by transmission time $(L * 8) / C$ plus $D = 5$ ms propagation, then forwards.
+typedef struct { uint8_t src, dst; uint32_t seq; } Ack;
 
-*Receiver* (priority 2): Deduplicates by tracking highest seen sequence number, ACKs every packet. After $N = 2000$ unique packets, records run metrics and transitions to the next $(P_d, T_"out")$ combination.
+typedef struct {
+    uint8_t  isAck;
+    void    *payload;   // Packet* or Ack*
+    uint16_t length;
+} LinkItem;
 
-*Timer Callback*: Posts MSG_TIMEOUT to xSenderInbox on expiry.
+typedef enum { MSG_ACK, MSG_TIMEOUT } MsgKind;
+typedef struct { MsgKind kind; uint32_t seq; } InboxMsg;
 
-Figure 3 shows a successful exchange and a retransmission. $t_"RTT"^"max" = 133.8$ ms for a 1500-byte packet. Since $T_"out"^"min" = 150$ ms $>$ RTT, the timer fires only on loss. The simulation sweeps 16 combinations of $P_d$ in {1%, 2%, 4%, 8%} crossed with $T_"out"$ in {150, 175, 200, 225} ms, collecting 2000 unique packets per run.
+static QueueHandle_t xPacketQueue, xLinkQueue, xRxQueue, xSenderInbox;
+static TimerHandle_t xToutTimer;
+```
+
+Four tasks are created at priority 2, plus a timer at priority `configMAX_PRIORITIES - 1`:
+
+```c
+xTaskCreate(vGeneratorTask, "Gen",  configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+xTaskCreate(vSenderTask,    "Send", configMINIMAL_STACK_SIZE * 2, NULL, 2, NULL);
+xTaskCreate(vLinkTask,      "Link", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+xTaskCreate(vReceiverTask,  "Recv", configMINIMAL_STACK_SIZE,     NULL, 2, NULL);
+
+#define configTIMER_TASK_PRIORITY (configMAX_PRIORITIES - 1)
+#define configTIMER_QUEUE_LENGTH  20
+```
+
+The timer is armed by the sender on each transmission attempt via `xTimerReset`, and the callback posts `MSG_TIMEOUT` to the sender's inbox:
+
+```c
+static void vToutCallback(TimerHandle_t xTimer) {
+    (void) xTimer;
+    InboxMsg m = { MSG_TIMEOUT, 0 };
+    xQueueSend(xSenderInbox, &m, 0);
+}
+```
+
+#figure(
+  image("figures/task_architecture.png", width: 75%),
+  caption: [Figure 2: Task and Queue Architecture]
+)
+
+== Sender: Send-and-Wait with Retransmission
+
+The sender dequeues a packet, copies it to a fresh `LinkItem`, enqueues it onto `xLinkQueue`, and starts the timeout timer. It then blocks on `xSenderInbox` waiting for a matching ACK or a timeout:
+
+```c
+for (uint8_t attempt = 1; attempt <= MAX_TX && !acked && run_active; attempt++) {
+    Packet *copy = pvPortMalloc(sizeof(Packet));
+    memcpy(copy, p, sizeof(Packet));
+    LinkItem *item = pvPortMalloc(sizeof(LinkItem));
+    item->isAck = 0;  item->payload = copy;  item->length = p->header.length;
+
+    xQueueSend(xLinkQueue, &item, pdMS_TO_TICKS(50));
+
+    xTimerChangePeriod(xToutTimer, pdMS_TO_TICKS(current_tout), portMAX_DELAY);
+    xTimerReset(xToutTimer, portMAX_DELAY);
+
+    uint8_t waiting = 1;
+    while (waiting && run_active) {
+        InboxMsg m;
+        if (xQueueReceive(xSenderInbox, &m, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (m.kind == MSG_ACK && m.seq == p->header.seq) {
+                xTimerStop(xToutTimer, 0);
+                acked = 1;  waiting = 0;   // success
+            } else if (m.kind == MSG_TIMEOUT) {
+                waiting = 0;                // retry or give up
+            }
+        }
+    }
+}
+if (!acked && run_active) { ulDroppedMax++; }
+```
+
+If all $4$ attempts fail, the packet is discarded and the next one is processed. The sender increments `ulTotalTx` (every attempt) and `ulDroppedMax` (packets abandoned after 4 failures).
+
+== Link: Drop and Delay
+
+The link task simulates the channel by rolling a random threshold against $P_d$ for data or $P_a$ for ACKs, applying the transmission delay, then forwarding:
+
+```c
+uint16_t threshold = item->isAck ? P_ACK : current_p_drop;
+
+if (ucRolledDrop(threshold)) {
+    vPortFree(item->payload);  vPortFree(item);  continue;   // dropped
+}
+
+// Apply delay in 10 ms chunks (allows run_active polling)
+uint32_t delay_left_ms = ((uint32_t)item->length * 8u * 1000u) / LINK_CAP + PROP_MS;
+while (delay_left_ms > 0 && run_active) {
+    uint32_t chunk = (delay_left_ms > 10) ? 10 : delay_left_ms;
+    vTaskDelay(pdMS_TO_TICKS(chunk));
+    delay_left_ms -= chunk;
+}
+
+if (item->isAck) {
+    Ack *a = (Ack *) item->payload;
+    xQueueSend(xSenderInbox, &(InboxMsg){MSG_ACK, a->seq}, pdMS_TO_TICKS(50));
+} else {
+    xQueueSend(xRxQueue, &item->payload, pdMS_TO_TICKS(50));    // forward to receiver
+}
+```
+
+The `ucRolledDrop` function uses `rand() % 100` against the threshold percentage, giving uniform random drop decisions.
+
+== Receiver: Deduplication and Run Orchestration
+
+The receiver tracks `highestSeen` and ACKs every packet (new or duplicate). When $N = 2000$ unique packets are received, it suspends the other tasks, records the run's metrics, transitions to the next $(P_d, T_"out")$, flushes queues, and resumes:
+
+```c
+if (ulPacketsRx == TARGET && run_active) {
+    run_active = 0;
+
+    TickType_t elapsed = xTaskGetTickCount() - xStartTick;
+    uint32_t ms = elapsed * portTICK_PERIOD_MS;
+    uint32_t thr = ms ? (uint32_t)(((uint64_t)ulTotalBytes * 1000u) / ms) : 0;
+
+    results[current_run_idx].p_drop    = current_p_drop;
+    results[current_run_idx].tout      = current_tout;
+    results[current_run_idx].throughput = thr;
+    results[current_run_idx].avg_tx_x1000 = (ulTotalTx * 1000u) / TARGET;
+    results[current_run_idx].dropped_max  = ulDroppedMax;
+
+    current_run_idx++;
+    if (current_run_idx < 16) {
+        vTaskDelay(pdMS_TO_TICKS(150));   // let tasks drain and block
+        vFlushQueues();
+        current_p_drop = P_DROP_VALS[current_run_idx / 4];
+        current_tout   = TOUT_VALS[current_run_idx % 4];
+        run_active = 1;
+    } else {
+        PrintFinalResults();  ucDone = 1;
+    }
+}
+```
+
+The `vFlushQueues()` helper frees all remaining `Packet*` and `LinkItem*` elements in the four queues between runs to prevent heap leaks.
+
+== Message Sequence
+
+Figure 3 illustrates the protocol for a successful exchange and a retransmission. On the first attempt, the data packet is dropped by the link. The sender's timer expires after $T_"out"$ ms, triggering a retry which succeeds.
 
 #figure(
   image("figures/sequence_chart.png", width: 70%),
-  caption: [Figure 3: Message Sequence — Success and Retransmission]
+  caption: [Figure 3: Message Sequence — Failed Attempt Followed by Retransmission]
 )
+
+== Hardware Initialisation (QEMU Emulation)
+
+Since the STM32F4 HAL's `HAL_Init` function enables SysTick before FreeRTOS initialises its task lists, the SysTick interrupt fires prematurely and calls `xTaskIncrementTick` on uninitialised data, causing a HardFault. The fix at `src/initialize-hardware.c:80` skips the HAL entirely under QEMU:
+
+```c
+#ifdef QEMU_RUN
+  NVIC_SetPriorityGrouping(NVIC_PRIORITYGROUP_4);
+  SysTick->CTRL = 0;
+  SystemCoreClock = 72000000;
+#else
+  HAL_Init();
+  SystemClock_Config();
+  SystemCoreClockUpdate();
+#endif
+```
+
+FreeRTOS enables SysTick itself in `vTaskStartScheduler`, by which time all task lists are properly initialised.
+
+== Parameter Sweep
+
+The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out" in {150, 175, 200, 225}$ ms. For each, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ticks" times 1)$ bytes/sec. Average transmissions per packet are also recorded.
 
 = Results and Discussion
 
@@ -63,29 +224,26 @@ Figure 3 shows a successful exchange and a retransmission. $t_"RTT"^"max" = 133.
 
 #figure(
   align(center)[#table(
-    columns: (32%, 32%, 36%),
+    columns: (30%, 30%, 40%),
     align: (center, center, center),
     [Parameter], [Symbol], [Value],
     table.hline(),
     [Packet length], [$L$], [$[500, 1500]$ bytes (uniform)],
-    [ACK length], [$K$], [40 bytes],
-    [Header size], [$H$], [8 bytes],
+    [ACK / Header length], [$K$ / $H$], [40 / 8 bytes],
     [Link capacity], [$C$], [100 kbit/s],
     [Propagation delay], [$D$], [5 ms],
-    [Drop probability], [$P_d$], [{1, 2, 4, 8}%],
+    [Data drop probability], [$P_d$], [{1, 2, 4, 8}%],
     [ACK drop probability], [$P_a$], [1%],
     [Timeout period], [$T_"out"$], [{150, 175, 200, 225} ms],
     [Generation interval], [$T_"gen"$], [$[100, 200]$ ms (uniform)],
-    [Max transmissions], [], [4 (1 original + 3 retries)],
+    [Max transmissions / attempt], [], [4 (1 + 3 retries)],
     [Packets per run], [$N$], [2000],
   )],
   kind: table,
   caption: [Table 1: Simulation Parameters]
 )
 
-== Throughput and Transmission Results
-
-Tables 2 and 3 present the measured throughput (bytes/sec) across all 16 runs.
+== Throughput Results
 
 #figure(
   align(center)[#table(
@@ -121,7 +279,7 @@ Tables 2 and 3 present the measured throughput (bytes/sec) across all 16 runs.
 
 #figure(
   align(center)[#table(
-    columns: (7%, 10%, 14%, 18%, 18%),
+    columns: (6%, 9%, 13%, 16%, 18%),
     align: (center, center, center, center, center),
     table.header([Run], [$P_d$], [$T_"out"$], [Avg Tx/Pkt], [Dropped > 4 Tx]),
     table.hline(),
@@ -148,40 +306,60 @@ Tables 2 and 3 present the measured throughput (bytes/sec) across all 16 runs.
 
 == Analysis
 
-*Throughput.* All measured throughput values cluster tightly around 6600-6750 bytes/sec regardless of $P_d$ or $T_"out"$. The theoretical explanation:
+*Throughput.* All measured throughput values cluster around $6600 - 6750$ bytes/sec regardless of $P_d$ or $T_"out"$. Two factors explain this flat response.
 
-The maximum round-trip time for a 1500-byte packet is:
+First, the maximum round-trip time for a 1500-byte packet is:
 
 $ t_"RTT"^"max" = ((1500 + 8 + 40) dot 8) / (100,000) + 2 dot 0.005 = 0.1238 + 0.010 = 133.8 thin "ms" $
 
-Since $t_"RTT"^"max" = 133.8 thin "ms" < T_"out"^"min" = 150 thin "ms"$, the timer never fires on a successful transmission — it serves only as a loss-detection mechanism. Even with retransmissions at $P_d = 8%$:
+Since $t_"RTT"^"max" < T_"out"^"min" = 150$ ms, the timer never fires on a successful transmission --- it only serves loss detection. Each successful exchange is gated by RTT, not by $T_"out"$.
 
-$ E[X] = 1 / ((1 - P_d)(1 - P_a)) approx 1.098, space T_"cycle" = t_"RTT"^"avg" + (E[X] - 1) dot T_"out" = 93.8 + 0.098 dot 150 = 108.5 thin "ms" $
+Second, even with retransmissions at $P_d = 8%$, the expected send-and-wait cycle time remains below the generator's average inter-arrival period. The success probability per attempt is $p_"succ" = (1 - P_d)(1 - P_a)$. The expected number of attempts per unique packet is:
 
-The average generator period is $overline(T)_"gen" = 150$ ms. Since $T_"cycle"^"max" < overline(T)_"gen"$ in all cases, the sender processes packets faster than the generator produces them. The system is *generator-limited*, not link-limited. The expected throughput is therefore:
+$ E[X] = 1 / p_"succ" = cases(
+  1 / 0.9801 "= 1.020" space "for" space P_d = 1%,
+  1 / 0.9702 "= 1.031" space "for" space P_d = 2%,
+  1 / 0.9504 "= 1.052" space "for" space P_d = 4%,
+  1 / 0.9108 "= 1.098" space "for" space P_d = 8%,
+) $
+
+Each of the $(E[X] - 1)$ failed attempts costs the full $T_"out"$; the final success costs $t_"RTT"^"avg" approx 93.8$ ms. The expected send-and-wait cycle time is:
+
+$ T_"cycle" = t_"RTT"^"avg" + (E[X] - 1) dot T_"out" $
+
+| $P_d$ | $E[X] - 1$ | $T_"cycle"$ at $T_"out" = 150$ ms | $T_"cycle"$ at $T_"out" = 225$ ms |
+|---|---|---|---|
+| 1% | 0.020 | $93.8 + 3.0 = 96.8$ ms | $93.8 + 4.6 = 98.4$ ms |
+| 2% | 0.031 | $93.8 + 4.6 = 98.4$ ms | $93.8 + 6.9 = 100.7$ ms |
+| 4% | 0.052 | $93.8 + 7.8 = 101.6$ ms | $93.8 + 11.8 = 105.4$ ms |
+| 8% | 0.098 | $93.8 + 14.7 = 108.5$ ms | $93.8 + 22.0 = 115.8$ ms |
+
+The generator produces packets at $T_"gen" tilde.op cal(U)[100, 200]$ ms with $overline(T)_"gen" = 150$ ms. Since $T_"cycle" < overline(T)_"gen"$ in all cases, the sender finishes processing each packet before the next one is generated. The system is *generator-limited*, not link-limited. The expected throughput is therefore:
 
 $ Gamma approx overline(L) / overline(T)_"gen" = 1000 / 0.150 = 6667 thin "bytes/sec" $
 
-The ±1-2% jitter in measured throughput is due to the random packet length distribution ($L tilde.op cal(U)[500, 1500]$).
+The measured $plus.minus 1 - 2%$ variation around this value arises from the random packet length distribution ($L tilde.op cal(U)[500, 1500]$, CV $approx 0.3%$) and random generation intervals, each contributing variance over the 2000-packet runs.
 
-*Average Transmissions.* The measured values in Table 4 closely match the geometric expectation $E[X] = 1 / ((1 - P_d)(1 - P_a))$:
+*Average Transmissions.* Table 5 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values (averaged across the 4 $T_"out"$ values for each $P_d$):
 
-- $P_d = 1%$: predicted 1.020, measured 1.014-1.024
-- $P_d = 2%$: predicted 1.031, measured 1.030-1.036
-- $P_d = 4%$: predicted 1.052, measured 1.045-1.056
-- $P_d = 8%$: predicted 1.098, measured 1.085-1.096
+| $P_d$ | $p_"succ"$ | Predicted $E[X]$ | Measured (mean of 4 runs) |
+|---|---|---|---|
+| 1% | 0.9801 | 1.020 | $(1.019 + 1.022 + 1.014 + 1.024) / 4 = 1.020$ |
+| 2% | 0.9702 | 1.031 | $(1.030 + 1.030 + 1.036 + 1.034) / 4 = 1.033$ |
+| 4% | 0.9504 | 1.052 | $(1.049 + 1.045 + 1.048 + 1.056) / 4 = 1.050$ |
+| 8% | 0.9108 | 1.098 | $(1.085 + 1.095 + 1.091 + 1.096) / 4 = 1.092$ |
 
-The slight under-prediction at higher $P_d$ arises from the 4-attempt truncation: packets that would require >4 attempts are instead capped at 4, lowering the empirical mean.
+The measured values closely track the geometric distribution ($plus.minus 0.01$). The slight under-prediction at higher $P_d$ arises from the 4-attempt truncation: packets that would require more than 4 attempts are instead capped at 4, lowering the empirical mean.
 
-*Permanent Loss.* The probability of all 4 attempts failing is $(1 - p_"succ")^4$. At $P_d = 8%$, this equals $(0.0892)^4 = 6.3 times 10^(-5)$, corresponding to an expected ~0.13 dropped packets over 2000 attempts. Zero packets permanently lost across all runs is consistent with prediction.
+*Permanent Loss.* The probability of all 4 attempts failing is $(1 - p_"succ")^4$. At $P_d = 8%$, this equals $(0.0892)^4 = 6.33 times 10^(-5)$, corresponding to an expected $approx 0.13$ dropped packets over 2000 unique packets. At $P_d = 4%$, the expected count is $approx 0.01$, and at lower $P_d$ the values are vanishingly small. Zero packets permanently lost across all 16 runs is fully consistent with prediction.
 
-*Conclusion.* The throughput is independent of both $P_d$ and $T_"out"$ because the generator (150 ms average inter-arrival) is the system bottleneck. To make the link the limiting factor, one would need a faster generator ($overline(T)_"gen" < 100$ ms) or significantly higher $P_d$. The Send-and-Wait protocol's error recovery is highly effective at these parameters — retransmissions absorb loss transparently, and the timeout value merely determines the penalty for a lost packet without affecting steady-state throughput.
+*Conclusion.* The throughput is independent of both $P_d$ and $T_"out"$ because the generator (150 ms average inter-arrival) is the system bottleneck --- the sender processes packets faster than they are produced under all tested parameters. The Send-and-Wait protocol's error recovery is highly effective at these loss rates: retransmissions absorb loss transparently and the timeout value merely determines the penalty for a dropped packet without affecting steady-state throughput. To make the link the limiting factor, one would need either a faster generator ($overline(T_"gen") < 100$ ms) or significantly higher $P_d$ values.
 
 = References
 
 #block[
 #set enum(numbering: "1.", start: 1)
 + FreeRTOS Real-Time Kernel, https://www.freetos.org
-+ ARM Semihosting, ARM Developer Documentation, https://developer.arm.com
++ ARM Semihosting Documentation, https://developer.arm.com
 + EECG242 Course Materials, Spring 2026
 ]
