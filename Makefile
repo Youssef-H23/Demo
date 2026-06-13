@@ -7,6 +7,12 @@ BUILD_DIR = build
 
 ARCH_FLAGS = -mcpu=cortex-m4 -mthumb -mfloat-abi=softfp -mfpu=fpv4-sp-d16
 
+ifdef P_DROP
+  ifdef TOUT
+    DEFS_SINGLE = -DP_DROP_SINGLE=$(P_DROP) -DTOUT_SINGLE=$(TOUT)
+  endif
+endif
+
 DEFS = \
 	-DSTM32F407xx \
 	-DUSE_HAL_DRIVER \
@@ -16,7 +22,7 @@ DEFS = \
 	-DOS_USE_TRACE_SEMIHOSTING_DEBUG \
 	-DDEBUG \
 	-DUSE_FULL_ASSERT \
-	-DQEMU_RUN
+	-DQEMU_RUN $(DEFS_SINGLE)
 
 CFLAGS = $(ARCH_FLAGS) $(DEFS) \
 	-Og -g3 \
@@ -104,5 +110,8 @@ run: $(BUILD_DIR)/$(TARGET).elf
 		-semihosting \
 		-semihosting-config enable=on,target=native \
 		-kernel $<
+
+run-one: clean
+	$(MAKE) run P_DROP=$(P_DROP) TOUT=$(TOUT)
 
 -include $(DEPS)
