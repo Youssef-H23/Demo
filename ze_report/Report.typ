@@ -273,6 +273,16 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
   caption: [Table 3: Throughput (Bytes/sec) vs. $T_"out"$ for Different $P_d$],
 )
 
+#figure(
+  image("figures/throughput_vs_pdrop.png", width: 85%),
+  caption: [Figure 4: Throughput vs. $P_d$ for Different $T_"out"$],
+)
+
+#figure(
+  image("figures/throughput_vs_tout.png", width: 85%),
+  caption: [Figure 5: Throughput vs. $T_"out"$ for Different $P_d$],
+)
+
 == Transmission Statistics
 
 #figure(
