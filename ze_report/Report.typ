@@ -2,7 +2,10 @@
 #set text(size: 10pt, font: "Libertinus Serif")
 #set par(justify: true, leading: 0.5em)
 #set heading(numbering: "1.")
-#show heading: it => { set par(leading: 0.65em); it }
+#show heading: it => {
+  set par(leading: 0.65em)
+  it
+}
 
 #show raw.where(block: true): it => {
   set text(size: 8pt)
@@ -13,12 +16,23 @@
   align(center)[#table(
     columns: (12%, 13%, 24%, 51%),
     align: (center, center, center, center),
-    table.header(table.cell(align: center)[BN], table.cell(align: center)[Section], table.cell(align: center)[Student ID], table.cell(align: center)[اسم الطالب]),
+    table.header(
+      table.cell(align: center)[BN],
+      table.cell(align: center)[Section],
+      table.cell(align: center)[Student ID],
+      table.cell(align: center)[اسم الطالب],
+    ),
     table.hline(),
-    table.cell(align: center)[#strong[600]], table.cell(align: center)[#strong[5]], table.cell(align: center)[#strong[91241076]], table.cell(align: center)[#strong[منير محمد علي]],
-    table.cell(align: center)[], table.cell(align: center)[], table.cell(align: center)[#strong[91240871]], table.cell(align: center)[#strong[يوسف حجاج فوزي]],
+    table.cell(align: center)[#strong[600]],
+    table.cell(align: center)[#strong[5]],
+    table.cell(align: center)[#strong[91241076]],
+    table.cell(align: center)[#strong[منير محمد علي]],
+    table.cell(align: center)[],
+    table.cell(align: center)[],
+    table.cell(align: center)[#strong[91240871]],
+    table.cell(align: center)[#strong[يوسف حجاج فوزي]],
   )],
-  kind: table
+  kind: table,
 )
 
 #strong[Important Note: Maximum document length is 5 pages.]
@@ -37,7 +51,7 @@ Key structures and handles (lines 37--87 of main.c):
 
 #figure(
   image("figures/data_structures.png", width: 45%),
-  caption: [Figure 1: Core Data Structures]
+  caption: [Figure 1: Core Data Structures],
 )
 
 ```c
@@ -88,7 +102,7 @@ static void vToutCallback(TimerHandle_t xTimer) {
 
 #figure(
   image("figures/task_architecture.png", width: 75%),
-  caption: [Figure 2: Task and Queue Architecture]
+  caption: [Figure 2: Task and Queue Architecture],
 )
 
 == Sender: Send-and-Wait with Retransmission
@@ -193,30 +207,15 @@ Figure 3 illustrates the protocol for a successful exchange and a retransmission
 
 #figure(
   image("figures/sequence_chart.png", width: 70%),
-  caption: [Figure 3: Message Sequence — Failed Attempt Followed by Retransmission]
+  caption: [Figure 3: Message Sequence — Failed Attempt Followed by Retransmission],
 )
 
-== Hardware Initialisation (QEMU Emulation)
-
-Since the STM32F4 HAL's `HAL_Init` function enables SysTick before FreeRTOS initialises its task lists, the SysTick interrupt fires prematurely and calls `xTaskIncrementTick` on uninitialised data, causing a HardFault. The fix at `src/initialize-hardware.c:80` skips the HAL entirely under QEMU:
-
-```c
-#ifdef QEMU_RUN
-  NVIC_SetPriorityGrouping(NVIC_PRIORITYGROUP_4);
-  SysTick->CTRL = 0;
-  SystemCoreClock = 72000000;
-#else
-  HAL_Init();
-  SystemClock_Config();
-  SystemCoreClockUpdate();
-#endif
-```
 
 FreeRTOS enables SysTick itself in `vTaskStartScheduler`, by which time all task lists are properly initialised.
 
 == Parameter Sweep
 
-The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out" in {150, 175, 200, 225}$ ms. For each, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ticks" times 1)$ bytes/sec. Average transmissions per packet are also recorded.
+The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out" in {150, 175, 200, 225}$ ms. For each, 2000 unique packets are collected. Throughput is computed as $Gamma = "ulTotalBytes" times 1000 / ("ticks" times 1)$ bytes/sec. Average transmissions per packet are also recorded. The sweep is fully automated; a single-run mode is available via compile-time flags `P_DROP_SINGLE` and `TOUT_SINGLE` for targeted testing of individual configurations.
 
 = Results and Discussion
 
@@ -240,7 +239,7 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [Packets per run], [$N$], [2000],
   )],
   kind: table,
-  caption: [Table 1: Simulation Parameters]
+  caption: [Table 1: Simulation Parameters],
 )
 
 == Throughput Results
@@ -257,7 +256,7 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [8%], [6641], [6626], [6600], [6630],
   )],
   kind: table,
-  caption: [Table 2: Throughput (Bytes/sec) vs. $P_d$ for Different $T_"out"$]
+  caption: [Table 2: Throughput (Bytes/sec) vs. $P_d$ for Different $T_"out"$],
 )
 
 #figure(
@@ -272,7 +271,7 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [225 ms], [6647], [6699], [6644], [6630],
   )],
   kind: table,
-  caption: [Table 3: Throughput (Bytes/sec) vs. $T_"out"$ for Different $P_d$]
+  caption: [Table 3: Throughput (Bytes/sec) vs. $T_"out"$ for Different $P_d$],
 )
 
 == Transmission Statistics
@@ -301,7 +300,7 @@ The simulation runs 16 combinations: $P_d in {1, 2, 4, 8}%$ crossed with $T_"out
     [16], [8%], [225 ms], [1.096], [0],
   )],
   kind: table,
-  caption: [Table 4: Average Transmissions per Packet and Packets Dropped After 4 Attempts]
+  caption: [Table 4: Average Transmissions per Packet and Packets Dropped After 4 Attempts],
 )
 
 == Analysis
@@ -314,25 +313,55 @@ $ t_"RTT"^"max" = ((1500 + 8 + 40) dot 8) / (100,000) + 2 dot 0.005 = 0.1238 + 0
 
 Since $t_"RTT"^"max" < T_"out"^"min" = 150$ ms, the timer never fires on a successful transmission --- it only serves loss detection. Each successful exchange is gated by RTT, not by $T_"out"$.
 
-Second, even with retransmissions at $P_d = 8%$, the expected send-and-wait cycle time remains below the generator's average inter-arrival period. The success probability per attempt is $p_"succ" = (1 - P_d)(1 - P_a)$. The expected number of attempts per unique packet is:
+Second, even with retransmissions at $P_d = 8%$, the expected send-and-wait cycle time remains below the generator's average inter-arrival period. The success probability per attempt is:
 
-$ E[X] = 1 / p_"succ" = cases(
-  1 / 0.9801 "= 1.020" space "for" space P_d = 1%,
-  1 / 0.9702 "= 1.031" space "for" space P_d = 2%,
-  1 / 0.9504 "= 1.052" space "for" space P_d = 4%,
-  1 / 0.9108 "= 1.098" space "for" space P_d = 8%,
-) $
+$ p_"succ" = (1 - P_d) dot (1 - P_a) $
+
+The number of attempts $X$ for a single packet follows a geometric distribution truncated at $N = 4$ (1 original + 3 retries):
+
+$
+P(X = 1) = p_"succ" \
+P(X = 2) = (1 - p_"succ") dot p_"succ" \
+P(X = 3) = (1 - p_"succ")^2 dot p_"succ" \
+P(X = 4) = (1 - p_"succ")^3 quad "(all remaining probability mass)" \
+E[X] = 1 dot P(X=1) + 2 dot P(X=2) + 3 dot P(X=3) + 4 dot P(X=4)
+$
+
+Since $(1 - p_"succ")^4 approx 0$ for all our $P_d$ values, the untruncated geometric mean $E[X] = 1 / p_"succ"$ is an excellent approximation:
+
+#figure(
+  align(center)[#table(
+    columns: (10%, 18%, 22%, 22%),
+    align: (center, center, center, center),
+    table.header([$P_d$], [$p_"succ"$], [$1 - p_"succ"$], [$E[X] approx 1 / p_"succ"$]),
+    table.hline(),
+    [1%], [$0.99 dot 0.99 = 0.9801$], [$0.0199$], [1.020],
+    [2%], [$0.98 dot 0.99 = 0.9702$], [$0.0298$], [1.031],
+    [4%], [$0.96 dot 0.99 = 0.9504$], [$0.0496$], [1.052],
+    [8%], [$0.92 dot 0.99 = 0.9108$], [$0.0892$], [1.098],
+  )],
+  kind: table,
+  caption: [Table 5: Success Probability and Expected Attempts per Unique Packet]
+)
 
 Each of the $(E[X] - 1)$ failed attempts costs the full $T_"out"$; the final success costs $t_"RTT"^"avg" approx 93.8$ ms. The expected send-and-wait cycle time is:
 
 $ T_"cycle" = t_"RTT"^"avg" + (E[X] - 1) dot T_"out" $
 
-| $P_d$ | $E[X] - 1$ | $T_"cycle"$ at $T_"out" = 150$ ms | $T_"cycle"$ at $T_"out" = 225$ ms |
-|---|---|---|---|
-| 1% | 0.020 | $93.8 + 3.0 = 96.8$ ms | $93.8 + 4.6 = 98.4$ ms |
-| 2% | 0.031 | $93.8 + 4.6 = 98.4$ ms | $93.8 + 6.9 = 100.7$ ms |
-| 4% | 0.052 | $93.8 + 7.8 = 101.6$ ms | $93.8 + 11.8 = 105.4$ ms |
-| 8% | 0.098 | $93.8 + 14.7 = 108.5$ ms | $93.8 + 22.0 = 115.8$ ms |
+#figure(
+  align(center)[#table(
+    columns: (12%, 14%, 28%, 28%),
+    align: (center, center, center, center),
+    table.header([$P_d$], [$E[X] - 1$], [$T_"cycle"$ at $150$ ms], [$T_"cycle"$ at $225$ ms]),
+    table.hline(),
+    [1%], [0.020], [$93.8 + 3.0 = 96.8$ ms], [$93.8 + 4.6 = 98.4$ ms],
+    [2%], [0.031], [$93.8 + 4.6 = 98.4$ ms], [$93.8 + 6.9 = 100.7$ ms],
+    [4%], [0.052], [$93.8 + 7.8 = 101.6$ ms], [$93.8 + 11.8 = 105.4$ ms],
+    [8%], [0.098], [$93.8 + 14.7 = 108.5$ ms], [$93.8 + 22.0 = 115.8$ ms],
+  )],
+  kind: table,
+  caption: [Table 6: Expected Send-and-Wait Cycle Time]
+)
 
 The generator produces packets at $T_"gen" tilde.op cal(U)[100, 200]$ ms with $overline(T)_"gen" = 150$ ms. Since $T_"cycle" < overline(T)_"gen"$ in all cases, the sender finishes processing each packet before the next one is generated. The system is *generator-limited*, not link-limited. The expected throughput is therefore:
 
@@ -340,14 +369,22 @@ $ Gamma approx overline(L) / overline(T)_"gen" = 1000 / 0.150 = 6667 thin "bytes
 
 The measured $plus.minus 1 - 2%$ variation around this value arises from the random packet length distribution ($L tilde.op cal(U)[500, 1500]$, CV $approx 0.3%$) and random generation intervals, each contributing variance over the 2000-packet runs.
 
-*Average Transmissions.* Table 5 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values (averaged across the 4 $T_"out"$ values for each $P_d$):
+*Average Transmissions.* Table 7 compares the predicted $E[X]$ (geometric mean $1 / p_"succ"$) against the measured values, averaged across the 4 $T_"out"$ values for each $P_d$:
 
-| $P_d$ | $p_"succ"$ | Predicted $E[X]$ | Measured (mean of 4 runs) |
-|---|---|---|---|
-| 1% | 0.9801 | 1.020 | $(1.019 + 1.022 + 1.014 + 1.024) / 4 = 1.020$ |
-| 2% | 0.9702 | 1.031 | $(1.030 + 1.030 + 1.036 + 1.034) / 4 = 1.033$ |
-| 4% | 0.9504 | 1.052 | $(1.049 + 1.045 + 1.048 + 1.056) / 4 = 1.050$ |
-| 8% | 0.9108 | 1.098 | $(1.085 + 1.095 + 1.091 + 1.096) / 4 = 1.092$ |
+#figure(
+  align(center)[#table(
+    columns: (10%, 16%, 22%, 42%),
+    align: (center, center, center, center),
+    table.header([$P_d$], [$p_"succ"$], [Predicted $E[X]$], [Measured]),
+    table.hline(),
+    [1%], [0.9801], [1.020], [$(1.019+1.022+1.014+1.024)\/4 = 1.020$],
+    [2%], [0.9702], [1.031], [$(1.030+1.030+1.036+1.034)\/4 = 1.033$],
+    [4%], [0.9504], [1.052], [$(1.049+1.045+1.048+1.056)\/4 = 1.050$],
+    [8%], [0.9108], [1.098], [$(1.085+1.095+1.091+1.096)\/4 = 1.092$],
+  )],
+  kind: table,
+  caption: [Table 7: Predicted vs. Measured Average Transmissions per Packet]
+)
 
 The measured values closely track the geometric distribution ($plus.minus 0.01$). The slight under-prediction at higher $P_d$ arises from the 4-attempt truncation: packets that would require more than 4 attempts are instead capped at 4, lowering the empirical mean.
 
@@ -358,8 +395,8 @@ The measured values closely track the geometric distribution ($plus.minus 0.01$)
 = References
 
 #block[
-#set enum(numbering: "1.", start: 1)
-+ FreeRTOS Real-Time Kernel, https://www.freetos.org
-+ ARM Semihosting Documentation, https://developer.arm.com
-+ EECG242 Course Materials, Spring 2026
+  #set enum(numbering: "1.", start: 1)
+  + FreeRTOS Real-Time Kernel, https://www.freetos.org
+  + ARM Semihosting Documentation, https://developer.arm.com
+  + EECG242 Course Materials, Spring 2026
 ]
